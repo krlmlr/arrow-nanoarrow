@@ -2,9 +2,12 @@
 % Please edit documentation in R/convert-array.R
 \name{convert_array}
 \alias{convert_array}
+\alias{convert_array_combine}
 \title{Convert an Array into an R vector}
 \usage{
 convert_array(array, to = NULL, ...)
+
+convert_array_combine(chunks, to, ...)
 }
 \arguments{
 \item{array}{A \link[=as_nanoarrow_array]{nanoarrow_array}.}
@@ -16,9 +19,13 @@ passed to perform an alternative calculation of the default ptype as
 a function of \code{array} and the default inference of the prototype.}
 
 \item{...}{Passed to S3 methods}
+
+\item{chunks}{A list of two or more results of \code{convert_array()} for the same
+\code{to}, in order. A single result is used as-is.}
 }
 \value{
-An R vector of type \code{to}.
+An R vector of type \code{to}. For \code{convert_array_combine()}, its length
+must be the total length of \code{chunks}.
 }
 \description{
 Converts \code{array} to the type specified by \code{to}. This is a low-level interface;
@@ -28,6 +35,11 @@ dispatching on \code{to}: developers may implement their own S3 methods for
 custom vector types.
 }
 \details{
+When an array stream or a list is converted, the values of each result are
+copied into a vector with the attributes of \code{to}. If a class has attributes
+that run parallel to its elements, implement a \code{convert_array_combine()}
+method as well.
+
 Note that unregistered extension types will by default issue a warning.
 Use \code{options(nanoarrow.warn_unregistered_extension = FALSE)} to disable
 this behaviour.

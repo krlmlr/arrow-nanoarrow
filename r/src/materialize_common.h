@@ -106,6 +106,9 @@ struct RConverter {
   R_xlen_t capacity;
   R_xlen_t n_children;
   struct RConverter** children;
+  // Whether there is a convert_array_combine() method for the ptype
+  // (-1 until the first time that this is needed)
+  int has_combine_method;
 };
 
 static inline void warn_lossy_conversion(int64_t count, const char* msg) {

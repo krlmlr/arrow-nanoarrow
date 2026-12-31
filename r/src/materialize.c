@@ -333,6 +333,84 @@ static void copy_vec_into(SEXP x, SEXP dst, R_xlen_t offset, R_xlen_t len) {
   }
 }
 
+static int has_combine_method(struct RConverter* converter) {
+  if (converter->has_combine_method == -1) {
+    SEXP fun = PROTECT(Rf_install("has_convert_array_combine_method"));
+    SEXP call = PROTECT(Rf_lang2(fun, converter->ptype_view.ptype));
+    SEXP result = PROTECT(Rf_eval(call, nanoarrow_ns_pkg));
+    converter->has_combine_method = Rf_asLogical(result) == TRUE;
+    UNPROTECT(3);
+  }
+
+  return converter->has_combine_method;
+}
+
+// Keep a converted chunk for combine_chunks(). The chunks are a pairlist whose
+// first node is not a chunk: its CAR is the last node, so that appending does not
+// have to traverse the list.
+static void append_chunk(SEXP converter_xptr, SEXP chunk) {
+  SEXP converter_shelter = R_ExternalPtrProtected(converter_xptr);
+  SEXP chunks = VECTOR_ELT(converter_shelter, 5);
+  if (chunks == R_NilValue) {
+    chunks = PROTECT(Rf_list1(R_NilValue));
+    SETCAR(chunks, chunks);
+    SET_VECTOR_ELT(converter_shelter, 5, chunks);
+    UNPROTECT(1);
+  }
+
+  SEXP node = PROTECT(Rf_list1(chunk));
+  SETCDR(CAR(chunks), node);
+  SETCAR(chunks, node);
+  UNPROTECT(1);
+}
+
+// Replace the preallocated result with the combined chunks
+static void combine_chunks(struct RConverter* converter, SEXP converter_xptr) {
+  SEXP converter_shelter = R_ExternalPtrProtected(converter_xptr);
+  SEXP result = VECTOR_ELT(converter_shelter, 4);
+  SEXP chunks = CDR(VECTOR_ELT(converter_shelter, 5));
+
+  // The chunks of a union child only cover the elements of its type, in which case
+  // only the preallocated result has all of them.
+  R_xlen_t size = 0;
+  for (SEXP node = chunks; node != R_NilValue; node = CDR(node)) {
+    size += Rf_xlength(CAR(node));
+  }
+
+  if (size != Rf_xlength(result)) {
+    return;
+  }
+
+  // As in convert_array(), a single chunk is used as-is
+  SEXP combined;
+  if (CDR(chunks) == R_NilValue) {
+    combined = PROTECT(CAR(chunks));
+  } else {
+    SEXP fun = PROTECT(Rf_install("convert_array_combine"));
+    SEXP chunks_list = PROTECT(Rf_PairToVectorList(chunks));
+    SEXP call = PROTECT(Rf_lang3(fun, chunks_list, converter->ptype_view.ptype));
+    combined = Rf_eval(call, nanoarrow_ns_pkg);
+    UNPROTECT(3);
+    PROTECT(combined);
+  }
+
+  SEXP combined_class = PROTECT(Rf_getAttrib(combined, R_ClassSymbol));
+  SEXP result_class = PROTECT(Rf_getAttrib(result, R_ClassSymbol));
+  if (TYPEOF(combined) != TYPEOF(result) ||
+      !R_compute_identical(combined_class, result_class, 16)) {
+    Rf_error("Unexpected type or class of combined chunks for ptype of class '%s'",
+             Rf_translateChar(STRING_ELT(result_class, 0)));
+  }
+
+  if (Rf_xlength(combined) != size) {
+    Rf_error("Expected combined chunks of size %ld but got size %ld", (long)size,
+             (long)Rf_xlength(combined));
+  }
+
+  SET_VECTOR_ELT(converter_shelter, 4, combined);
+  UNPROTECT(3);
+}
+
 int nanoarrow_materialize_finalize_result(SEXP converter_xptr) {
   SEXP converter_shelter = R_ExternalPtrProtected(converter_xptr);
   struct RConverter* converter = (struct RConverter*)R_ExternalPtrAddr(converter_xptr);
@@ -344,7 +422,9 @@ int nanoarrow_materialize_finalize_result(SEXP converter_xptr) {
     result = VECTOR_ELT(converter_shelter, 4);
   }
 
-  if (nanoarrow_ptype_is_nanoarrow_vctr(result)) {
+  if (VECTOR_ELT(converter_shelter, 5) != R_NilValue) {
+    combine_chunks(converter, converter_xptr);
+  } else if (nanoarrow_ptype_is_nanoarrow_vctr(result)) {
     // Get the schema for this converter. Technically this will overwrite
     // a schema that was provided explicitly; however, we currently do not
     // handle that case.
@@ -486,6 +566,12 @@ static int nanoarrow_materialize_other(struct RConverter* converter,
   // Copy the result into a slice of dst
   copy_vec_into(result_src, converter->dst.vec_sexp, converter->dst.offset,
                 converter->dst.length);
+
+  // Copying loses attributes that are specific to the chunk
+  if (converter->ptype_view.vector_type == VECTOR_TYPE_OTHER &&
+      Rf_isObject(converter->ptype_view.ptype) && has_combine_method(converter)) {
+    append_chunk(converter_xptr, result_src);
+  }
 
   UNPROTECT(5);
   return NANOARROW_OK;
