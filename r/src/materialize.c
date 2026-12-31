@@ -419,13 +419,6 @@ static void append_null_chunk(struct RConverter* converter, SEXP converter_xptr,
 }
 
 static void combine_chunks(struct RConverter* converter, SEXP converter_xptr) {
-  // A null array can't be converted by convert_array_extension(), so keep the
-  // preallocated nulls for a union child whose type doesn't occur.
-  if (converter->chunks_size == 0 &&
-      converter->schema_view.extension_name.size_bytes > 0) {
-    return;
-  }
-
   append_null_chunk(converter, converter_xptr, converter->capacity);
   if (converter->chunks_size == 0) {
     return;
@@ -493,7 +486,8 @@ int nanoarrow_materialize_finalize_result(SEXP converter_xptr) {
     result = VECTOR_ELT(converter_shelter, 4);
   }
 
-  if (converter->capacity > 0 &&
+  // Check the type first because this runs for every element of a list
+  if (converter->ptype_view.vector_type == VECTOR_TYPE_OTHER && converter->capacity > 0 &&
       resolve_combiner(converter, converter_xptr) != R_NilValue) {
     combine_chunks(converter, converter_xptr);
   } else if (nanoarrow_ptype_is_nanoarrow_vctr(result)) {

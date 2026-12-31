@@ -596,25 +596,14 @@ test_that("convert array stream combines chunks from unions and dictionaries", {
     new_text_number2(c(NA, NA, "1.50", "2", "3.0", NA, NA, "4.00", NA))
   )
 
-  # Without values of an extension type, nothing is converted for its child because
-  # the class may only support arrays of this type
-  s3_register(
-    "nanoarrow::convert_array_combiner",
-    "some_extension_class",
-    function(to, ...) function(chunks) stop("not called")
-  )
-  extension_ptype <- data.frame(int = integer())
-  extension_ptype$chr <- structure(double(), class = "some_extension_class")
+  # Also if the child that never occurs has an extension type
   extension_type <- na_extension(na_string(), "some_ext")
   nanoarrow_array_set_schema(
     union_int,
     na_sparse_union(list(int = na_int32(), chr = extension_type))
   )
-  result <- convert_array(union_int, extension_ptype)
-  expect_identical(
-    result$chr,
-    structure(c(NA_real_, NA_real_), class = "some_extension_class")
-  )
+  result <- convert_array(union_int, ptype)
+  expect_identical(result$chr, new_text_number2(c(NA_character_, NA_character_)))
 
   # A dictionary of structs is converted as a whole
   dictionary <- data.frame(int = 1:2, chr = c("1.50", "2"))
