@@ -21,6 +21,9 @@
 
 - Cache strings accessed through ALTREP vectors so repeated reads reuse their
   R strings, including across garbage collections (#952).
+- Keep attributes that depend on the data when `convert_array_stream()` converts
+  more than one array or a list, if vctrs is loaded and the class has a
+  `vctrs::vec_restore()` method.
 
 # nanoarrow 0.9.0
 
