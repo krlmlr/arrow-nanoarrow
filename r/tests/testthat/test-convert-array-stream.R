@@ -441,3 +441,297 @@ test_that("convert array stream works for dictionaries of structs of dictionarie
     expected_reversed
   )
 })
+
+test_that("convert array stream combines chunks with convert_array_combiner()", {
+  skip_if_not_installed("vctrs")
+
+  # A class with an attribute that has one item for each element
+  new_text_number <- function(text = character()) {
+    structure(as.double(text), text = text, class = "text_number")
+  }
+  convert_array.text_number <- function(array, to, ...) {
+    new_text_number(convert_array(array, character()))
+  }
+  convert_array_combiner.text_number <- function(to, ...) {
+    function(chunks) new_text_number(unlist(lapply(chunks, attr, "text")))
+  }
+  s3_register(
+    "nanoarrow::convert_array",
+    "text_number",
+    convert_array.text_number
+  )
+  s3_register(
+    "nanoarrow::convert_array_combiner",
+    "text_number",
+    convert_array_combiner.text_number
+  )
+
+  ptype <- new_text_number()
+  convert <- function(chunks, ...) {
+    stream <- basic_array_stream(chunks, schema = na_string())
+    convert_array_stream(stream, ptype, ...)
+  }
+
+  expect_identical(convert(list()), ptype)
+  expect_identical(convert(list(), size = 0), ptype)
+  expect_identical(convert(list(character(), character())), ptype)
+
+  expect_identical(convert(list("1.50")), new_text_number("1.50"))
+  expect_identical(convert(list("1.50"), size = 1), new_text_number("1.50"))
+
+  chunks <- list(c("1.50", NA), character(), "3.0", c("4", "5.000"))
+  expected <- new_text_number(c("1.50", NA, "3.0", "4", "5.000"))
+  expect_identical(convert(chunks), expected)
+  expect_identical(convert(chunks, size = 5), expected)
+  expected <- new_text_number(c("1.50", NA, "3.0"))
+  expect_identical(convert(chunks, n = 3), expected)
+  expect_identical(convert(chunks, size = 3, n = 3), expected)
+
+  expect_error(convert(chunks, size = 6), "Expected result of size 6 but got")
+  expect_error(convert(chunks, size = 4), "Expected to materialize 2 values")
+
+  # Columns of a data.frame
+  new_df <- function(x) {
+    df <- data.frame(a = seq_along(x))
+    df$b <- x
+    df$c <- data.frame(d = seq_along(x))
+    df$c$e <- x
+    df
+  }
+  stream <- basic_array_stream(
+    list(new_df(c("1.50", "2")), new_df(character()), new_df("3.0"))
+  )
+  expected <- new_df(new_text_number(c("1.50", "2", "3.0")))
+  expected$a <- expected$c$d <- c(1L, 2L, 1L)
+  expect_identical(convert_array_stream(stream, new_df(ptype)), expected)
+
+  stream <- basic_array_stream(list(), schema = infer_nanoarrow_schema(new_df("")))
+  expect_identical(convert_array_stream(stream, new_df(ptype)), new_df(ptype))
+
+  # Elements of a list
+  list_ptype <- vctrs::list_of(.ptype = ptype)
+  chunk1 <- vctrs::list_of(c("1.50", "2"), NULL, character(), .ptype = character())
+  chunk2 <- vctrs::list_of("3.0", .ptype = character())
+  expected <- vctrs::new_list_of(
+    list(new_text_number(c("1.50", "2")), NULL, ptype, new_text_number("3.0")),
+    ptype = ptype
+  )
+  expect_identical(
+    convert_array(as_nanoarrow_array(chunk1), list_ptype),
+    expected[1:3]
+  )
+  stream <- basic_array_stream(list(chunk1, chunk2))
+  expect_identical(convert_array_stream(stream, list_ptype), expected)
+
+  # Columns of a data.frame in a list
+  chunk <- vctrs::list_of(new_df(c("1.50", "2")), new_df("3.0"))
+  stream <- basic_array_stream(list(chunk, chunk))
+  result <- convert_array_stream(stream, vctrs::list_of(.ptype = new_df(ptype)))
+  expect_identical(result[[1]], new_df(new_text_number(c("1.50", "2"))))
+  expect_identical(result[[4]], new_df(new_text_number("3.0")))
+})
+
+test_that("convert array stream combines chunks from unions and dictionaries", {
+  new_text_number2 <- function(text = character()) {
+    structure(as.double(text), text = text, class = "text_number2")
+  }
+  convert_array.text_number2 <- function(array, to, ...) {
+    new_text_number2(convert_array(array, character()))
+  }
+  convert_array_combiner.text_number2 <- function(to, ...) {
+    function(chunks) new_text_number2(unlist(lapply(chunks, attr, "text")))
+  }
+  `[.text_number2` <- function(x, i) {
+    new_text_number2(attr(x, "text")[i])
+  }
+  s3_register(
+    "nanoarrow::convert_array",
+    "text_number2",
+    convert_array.text_number2
+  )
+  s3_register(
+    "nanoarrow::convert_array_combiner",
+    "text_number2",
+    convert_array_combiner.text_number2
+  )
+  s3_register(
+    "base::[",
+    "text_number2",
+    `[.text_number2`
+  )
+
+  ptype <- data.frame(int = integer())
+  ptype$chr <- new_text_number2()
+
+  new_union <- function(int, chr) {
+    type_ids <- as.raw(ifelse(is.na(chr), 0L, 1L))
+    nanoarrow_array_modify(
+      nanoarrow_array_init(
+        na_sparse_union(list(int = na_int32(), chr = na_string()))
+      ),
+      list(
+        length = length(int),
+        null_count = 0L,
+        buffers = list(type_ids),
+        children = list(int, chr)
+      )
+    )
+  }
+  union_int <- new_union(1:2, c(NA_character_, NA_character_))
+  union_chr <- new_union(c(NA, NA), c("1.50", "2"))
+  union_mixed <- new_union(c(NA, 1L, 2L, NA, 3L), c("3.0", NA, NA, "4.00", NA))
+
+  result <- convert_array(union_chr, ptype)
+  expect_identical(result$chr, new_text_number2(c("1.50", "2")))
+
+  result <- convert_array(union_int, ptype)
+  expect_identical(result$int, 1:2)
+  expect_identical(result$chr, new_text_number2(c(NA_character_, NA_character_)))
+
+  stream <- basic_array_stream(list(union_int, union_chr, union_mixed))
+  result <- convert_array_stream(stream, ptype)
+  expect_identical(result$int, c(1:2, NA, NA, NA, 1:2, NA, 3L))
+  expect_identical(
+    result$chr,
+    new_text_number2(c(NA, NA, "1.50", "2", "3.0", NA, NA, "4.00", NA))
+  )
+
+  # Also if the child that never occurs has an extension type
+  extension_type <- na_extension(na_string(), "some_ext")
+  nanoarrow_array_set_schema(
+    union_int,
+    na_sparse_union(list(int = na_int32(), chr = extension_type))
+  )
+  result <- convert_array(union_int, ptype)
+  expect_identical(result$chr, new_text_number2(c(NA_character_, NA_character_)))
+
+  # A dictionary of structs is converted as a whole
+  dictionary <- data.frame(int = 1:2, chr = c("1.50", "2"))
+  dictionary_array <- nanoarrow_array_modify(
+    nanoarrow_array_init(
+      na_dictionary(infer_nanoarrow_schema(dictionary), na_int32())
+    ),
+    list(
+      length = 3L,
+      null_count = 0L,
+      buffers = list(NULL, c(1L, 0L, 1L)),
+      dictionary = dictionary
+    )
+  )
+  result <- convert_array(dictionary_array, ptype)
+  expect_identical(result$int, c(2L, 1L, 2L))
+  expect_identical(result$chr, new_text_number2(c("2", "1.50", "2")))
+
+  stream <- basic_array_stream(list(dictionary_array, dictionary_array))
+  result <- convert_array_stream(stream, ptype)
+  expect_identical(
+    result$chr,
+    new_text_number2(c("2", "1.50", "2", "2", "1.50", "2"))
+  )
+})
+
+test_that("convert array stream checks the result of convert_array_combiner()", {
+  # The attributes of the prototype hold the functions
+  convert_array.some_combined_class <- function(array, to, ...) {
+    attr(to, "convert")(convert_array(array, double()))
+  }
+  convert_array_combiner.some_combined_class <- function(to, ...) {
+    attr(to, "combiner")
+  }
+  s3_register(
+    "nanoarrow::convert_array",
+    "some_combined_class",
+    convert_array.some_combined_class
+  )
+  s3_register(
+    "nanoarrow::convert_array_combiner",
+    "some_combined_class",
+    convert_array_combiner.some_combined_class
+  )
+
+  convert <- function(combiner, convert = identity, chunks = list(c(1, 2), 3), ...) {
+    ptype <- structure(
+      double(),
+      class = "some_combined_class",
+      convert = convert,
+      combiner = combiner
+    )
+    convert_array_stream(basic_array_stream(chunks), ptype, ...)
+  }
+  combine <- function(chunks) do.call(c, chunks)
+
+  # The class may differ from that of the prototype
+  expect_identical(convert(combine), c(1, 2, 3))
+  new_other_class <- function(x) structure(x, class = "some_other_class")
+  expect_identical(
+    convert(combine, new_other_class, list(c(1, 2)), size = 2),
+    new_other_class(c(1, 2))
+  )
+
+  # Without a function, the attributes of the prototype are used
+  result <- convert(NULL, new_other_class)
+  expect_s3_class(result, "some_combined_class")
+  expect_identical(as.double(result), c(1, 2, 3))
+
+  # The generic is only called if there is something to convert
+  ptype <- structure(double(), class = "some_combined_class", combiner = 1)
+  stream <- basic_array_stream(list(), schema = na_double())
+  expect_identical(convert_array_stream(stream, ptype), ptype)
+
+  # The call doesn't contain the chunks
+  sys_call <- NULL
+  convert(function(chunks) {
+    sys_call <<- sys.call()
+    unlist(chunks)
+  })
+  expect_identical(sys_call, quote(combiner(chunks)))
+
+  expect_error(convert("not a function"), "to return a function or NULL")
+  expect_error(convert(function(chunks) stop("can't combine")), "can't combine")
+  expect_error(convert(function(chunks) 1:3), "Unexpected type")
+  expect_error(convert(function(chunks) chunks[[1]]), "of size 3 but got size 2")
+  expect_error(
+    convert(function(chunks) matrix(c(1, 2, 3))),
+    "Unexpected dimensions"
+  )
+  expect_error(convert(combine, as.integer), "Unexpected type")
+  expect_error(convert(combine, function(x) 1), "of size 2 but got size 1")
+})
+
+test_that("convert array stream finds methods for convert_array_combiner()", {
+  # Marks the result to identify the method
+  new_combiner <- function(value) {
+    force(value)
+    function(to, ...) {
+      function(chunks) structure(unlist(chunks), combined_by = value)
+    }
+  }
+  convert_double <- function(array, to, ...) convert_array(array, double())
+  combined_by <- function(ptype) {
+    result <- convert_array_stream(basic_array_stream(list(1, 2)), ptype)
+    attr(result, "combined_by")
+  }
+
+  # Global environment
+  s3_register("nanoarrow::convert_array", "some_global_class", convert_double)
+  ptype <- structure(double(), class = "some_global_class")
+  expect_null(combined_by(ptype))
+
+  method <- "convert_array_combiner.some_global_class"
+  assign(method, new_combiner("global"), envir = globalenv())
+  on.exit(rm(list = method, envir = globalenv()))
+  expect_identical(combined_by(ptype), "global")
+
+  # Superclass of an S4 class
+  env <- environment()
+  methods::setClass("some_s4_parent", contains = "numeric", where = env)
+  methods::setClass("some_s4_child", contains = "some_s4_parent", where = env)
+  s3_register("nanoarrow::convert_array", "some_s4_parent", convert_double)
+  s3_register(
+    "nanoarrow::convert_array_combiner",
+    "some_s4_parent",
+    new_combiner("s4")
+  )
+  expect_identical(combined_by(methods::new("some_s4_parent")), "s4")
+  expect_identical(combined_by(methods::new("some_s4_child")), "s4")
+})

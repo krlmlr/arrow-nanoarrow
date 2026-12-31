@@ -2,9 +2,12 @@
 % Please edit documentation in R/convert-array.R
 \name{convert_array}
 \alias{convert_array}
+\alias{convert_array_combiner}
 \title{Convert an Array into an R vector}
 \usage{
 convert_array(array, to = NULL, ...)
+
+convert_array_combiner(to, ...)
 }
 \arguments{
 \item{array}{A \link[=as_nanoarrow_array]{nanoarrow_array}.}
@@ -18,7 +21,11 @@ a function of \code{array} and the default inference of the prototype.}
 \item{...}{Passed to S3 methods}
 }
 \value{
-An R vector of type \code{to}.
+\itemize{
+\item \code{convert_array()}: An R vector of type \code{to}.
+\item \code{convert_array_combiner()}: A function, or \code{NULL} (the default) if copying
+the values is sufficient.
+}
 }
 \description{
 Converts \code{array} to the type specified by \code{to}. This is a low-level interface;
@@ -28,6 +35,19 @@ dispatching on \code{to}: developers may implement their own S3 methods for
 custom vector types.
 }
 \details{
+When an array stream or a list is converted, the values of each result are
+copied into a vector with the attributes of \code{to}. If a class has attributes
+that run parallel to its elements, implement a \code{convert_array_combiner()}
+method as well. It returns a function that is called with a list of two or
+more results of \code{convert_array()}, in order, and returns a vector with all of
+their elements, with the storage type of \code{to} and without dimensions. A single
+result is used as-is. For unions, \code{convert_array()} must also support null
+arrays for the class, which a \code{\link[=convert_array_extension]{convert_array_extension()}} method alone does not
+provide, and for dictionaries of structs, the class needs a \code{[} method. The
+method is not called for matrices, record-style classes, or classes that inherit
+from \code{data.frame}, \code{Date}, \code{POSIXct}, \code{difftime}, \code{integer64}, \code{blob},
+\code{vctrs_list_of}, \code{vctrs_unspecified}, or \code{nanoarrow_vctr}.
+
 Note that unregistered extension types will by default issue a warning.
 Use \code{options(nanoarrow.warn_unregistered_extension = FALSE)} to disable
 this behaviour.

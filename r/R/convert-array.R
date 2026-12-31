@@ -24,6 +24,19 @@
 #' dispatching on `to`: developers may implement their own S3 methods for
 #' custom vector types.
 #'
+#' When an array stream or a list is converted, the values of each result are
+#' copied into a vector with the attributes of `to`. If a class has attributes
+#' that run parallel to its elements, implement a `convert_array_combiner()`
+#' method as well. It returns a function that is called with a list of two or
+#' more results of `convert_array()`, in order, and returns a vector with all of
+#' their elements, with the storage type of `to` and without dimensions. A single
+#' result is used as-is. For unions, `convert_array()` must also support null
+#' arrays for the class, which a [convert_array_extension()] method alone does not
+#' provide, and for dictionaries of structs, the class needs a `[` method. The
+#' method is not called for matrices, record-style classes, or classes that inherit
+#' from `data.frame`, `Date`, `POSIXct`, `difftime`, `integer64`, `blob`,
+#' `vctrs_list_of`, `vctrs_unspecified`, or `nanoarrow_vctr`.
+#'
 #' Note that unregistered extension types will by default issue a warning.
 #' Use `options(nanoarrow.warn_unregistered_extension = FALSE)` to disable
 #' this behaviour.
@@ -36,7 +49,10 @@
 #'   a function of `array` and the default inference of the prototype.
 #' @param ... Passed to S3 methods
 #'
-#' @return An R vector of type `to`.
+#' @return
+#'   - `convert_array()`: An R vector of type `to`.
+#'   - `convert_array_combiner()`: A function, or `NULL` (the default) if copying
+#'     the values is sufficient.
 #' @export
 #'
 #' @details
@@ -86,6 +102,17 @@
 convert_array <- function(array, to = NULL, ...) {
   stopifnot(inherits(array, "nanoarrow_array"))
   UseMethod("convert_array", to)
+}
+
+#' @rdname convert_array
+#' @export
+convert_array_combiner <- function(to, ...) {
+  UseMethod("convert_array_combiner")
+}
+
+#' @export
+convert_array_combiner.default <- function(to, ...) {
+  NULL
 }
 
 #' @export
@@ -142,6 +169,16 @@ convert_fallback_other <- function(array, offset, length, to) {
   # but not necessarily for correctness (e.g., factors with levels that don't
   # correspond to 'to'). This result may be used as-is or may be copied into
   # a slice of another vector.
+  convert_array(array, to, .from_c = TRUE)
+}
+
+# Used for the elements of a union child that belong to another child when the
+# chunks of the child can't be copied into a vector that is pre-filled with nulls.
+convert_fallback_null <- function(length, to) {
+  array <- nanoarrow_array_modify(
+    nanoarrow_array_init(na_na()),
+    list(length = length, null_count = length)
+  )
   convert_array(array, to, .from_c = TRUE)
 }
 
