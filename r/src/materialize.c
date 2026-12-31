@@ -138,6 +138,20 @@ int nanoarrow_ptype_is_data_frame(SEXP ptype) {
           (Rf_xlength(ptype) > 0 && has_attrib_safe(ptype, R_NamesSymbol)));
 }
 
+int nanoarrow_ptype_has_vec_restore(SEXP ptype) {
+  // A nanoarrow_vctr keeps its own chunks. The check for factors is a shortcut for
+  // data frames with many of them.
+  if (!Rf_isObject(ptype) || Rf_inherits(ptype, "nanoarrow_vctr") ||
+      Rf_inherits(ptype, "factor")) {
+    return 0;
+  }
+
+  SEXP call = PROTECT(Rf_lang2(Rf_install("has_vec_restore"), ptype));
+  int result = Rf_asLogical(Rf_eval(call, nanoarrow_ns_pkg)) == TRUE;
+  UNPROTECT(1);
+  return result;
+}
+
 int nanoarrow_ptype_is_nanoarrow_vctr(SEXP ptype) {
   return Rf_inherits(ptype, "nanoarrow_vctr");
 }
@@ -333,6 +347,45 @@ static void copy_vec_into(SEXP x, SEXP dst, R_xlen_t offset, R_xlen_t len) {
   }
 }
 
+static void combine_chunks(struct RConverter* converter, SEXP converter_xptr) {
+  SEXP converter_shelter = R_ExternalPtrProtected(converter_xptr);
+  SEXP chunks = PROTECT(VECTOR_ELT(converter_shelter, 5));
+  SEXP ptype = converter->ptype_view.ptype;
+
+  // The result is complete, also if a data frame was converted and copied as a whole
+  // (e.g., for an extension type)
+  if (chunks == R_NilValue && (converter->capacity > 0 || Rf_xlength(ptype) == 0)) {
+    UNPROTECT(1);
+    return;
+  }
+
+  SET_VECTOR_ELT(converter_shelter, 4, R_NilValue);
+  SET_VECTOR_ELT(converter_shelter, 5, R_NilValue);
+
+  SEXP result;
+  if (chunks != R_NilValue && CDR(chunks) == R_NilValue) {
+    result = PROTECT(CAR(chunks));
+  } else {
+    // Pass the chunks in an environment because traceback() would deparse them
+    SEXP env_call = PROTECT(Rf_lang1(Rf_install("new.env")));
+    SEXP env = PROTECT(Rf_eval(env_call, R_BaseEnv));
+    Rf_defineVar(Rf_install("chunks"), chunks, env);
+    SEXP call = PROTECT(Rf_lang4(Rf_install("combine_chunks"), env, ptype,
+                                 VECTOR_ELT(converter_shelter, 1)));
+    result = Rf_eval(call, nanoarrow_ns_pkg);
+    UNPROTECT(3);
+    PROTECT(result);
+  }
+
+  if (Rf_xlength(result) != converter->capacity) {
+    Rf_error("Expected result of size %ld but got result of size %ld",
+             (long)converter->capacity, (long)Rf_xlength(result));
+  }
+
+  SET_VECTOR_ELT(converter_shelter, 4, result);
+  UNPROTECT(2);
+}
+
 int nanoarrow_materialize_finalize_result(SEXP converter_xptr) {
   SEXP converter_shelter = R_ExternalPtrProtected(converter_xptr);
   struct RConverter* converter = (struct RConverter*)R_ExternalPtrAddr(converter_xptr);
@@ -344,7 +397,9 @@ int nanoarrow_materialize_finalize_result(SEXP converter_xptr) {
     result = VECTOR_ELT(converter_shelter, 4);
   }
 
-  if (nanoarrow_ptype_is_nanoarrow_vctr(result)) {
+  if (converter->keep_chunks == 1) {
+    combine_chunks(converter, converter_xptr);
+  } else if (nanoarrow_ptype_is_nanoarrow_vctr(result)) {
     // Get the schema for this converter. Technically this will overwrite
     // a schema that was provided explicitly; however, we currently do not
     // handle that case.
@@ -483,9 +538,20 @@ static int nanoarrow_materialize_other(struct RConverter* converter,
       Rf_lang5(fun, array_xptr, offset_sexp, length_sexp, converter->ptype_view.ptype));
   SEXP result_src = PROTECT(Rf_eval(call, nanoarrow_ns_pkg));
 
-  // Copy the result into a slice of dst
-  copy_vec_into(result_src, converter->dst.vec_sexp, converter->dst.offset,
-                converter->dst.length);
+  if (converter->keep_chunks == 1) {
+    if (TYPEOF(result_src) != converter->ptype_view.sexp_type ||
+        Rf_xlength(result_src) != converter->dst.length) {
+      Rf_error("Unexpected type or length of converted chunk");
+    }
+
+    SEXP chunks = PROTECT(Rf_cons(result_src, VECTOR_ELT(converter_shelter, 5)));
+    SET_VECTOR_ELT(converter_shelter, 5, chunks);
+    UNPROTECT(1);
+  } else {
+    // Copy the result into a slice of dst
+    copy_vec_into(result_src, converter->dst.vec_sexp, converter->dst.offset,
+                  converter->dst.length);
+  }
 
   UNPROTECT(5);
   return NANOARROW_OK;

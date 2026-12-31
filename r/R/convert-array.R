@@ -24,6 +24,16 @@
 #' dispatching on `to`: developers may implement their own S3 methods for
 #' custom vector types.
 #'
+#' When an array stream is converted, the results for each array are copied into a
+#' vector with the attributes of `to`. There is an exception for classes with
+#' their own [vctrs::vec_restore()] method if vctrs is loaded: the results are used
+#' as they are, combined with [vctrs::vec_c()] if there are several. Attributes
+#' such as a coordinate reference system are then those returned by the
+#' `convert_array()` method, not those of `to`, and a method that returns a bare
+#' vector gives a bare vector. This applies to streams and the columns of their
+#' data frames, but not to elements of lists and unions, record-style classes,
+#' factors, or subclasses of types that are converted internally such as `Date`.
+#'
 #' Note that unregistered extension types will by default issue a warning.
 #' Use `options(nanoarrow.warn_unregistered_extension = FALSE)` to disable
 #' this behaviour.
@@ -143,6 +153,37 @@ convert_fallback_other <- function(array, offset, length, to) {
   # correspond to 'to'). This result may be used as-is or may be copied into
   # a slice of another vector.
   convert_array(array, to, .from_c = TRUE)
+}
+
+# Called from C to find out if converted chunks must be combined with vctrs::vec_c()
+# because copying their values loses attributes that depend on the data. The methods
+# in vctrs, e.g., for vctrs_vctr, only restore the attributes of the prototype.
+has_vec_restore <- function(x) {
+  if (!isNamespaceLoaded("vctrs")) {
+    return(FALSE)
+  }
+
+  # As in vctrs, the first method counts and superclasses of S4 classes don't.
+  # utils::getS3method() is too slow for data frames with many columns.
+  ns <- asNamespace("vctrs")
+  for (name in paste0("vec_restore.", class(x))) {
+    method <- get0(name, globalenv(), mode = "function", inherits = FALSE) %||%
+      ns[[".__S3MethodsTable__."]][[name]]
+    if (!is.null(method)) {
+      return(!identical(topenv(environment(method)), ns))
+    }
+  }
+
+  FALSE
+}
+
+# Called from C with the chunks in reverse order, or without chunks if `to` is not empty
+combine_chunks <- function(env, to, schema) {
+  if (is.null(env$chunks)) {
+    vctrs::vec_slice(to, 0L)
+  } else {
+    vctrs::vec_c(!!!rev(as.list(env$chunks)), .error_arg = schema$name %||% "")
+  }
 }
 
 #' @export

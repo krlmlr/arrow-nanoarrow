@@ -56,8 +56,9 @@ SEXP nanoarrow_converter_from_type(enum VectorType vector_type) {
     Rf_error("Failed to allocate RConverter");
   }
 
-  // 0: ptype, 1: schema_xptr, 2: array_xptr, 3: children, 4: result
-  SEXP converter_shelter = PROTECT(Rf_allocVector(VECSXP, 5));
+  // 0: ptype, 1: schema_xptr, 2: array_xptr, 3: children, 4: result,
+  // 5: chunks (as a pairlist, last chunk first)
+  SEXP converter_shelter = PROTECT(Rf_allocVector(VECSXP, 6));
   SEXP converter_xptr =
       PROTECT(R_MakeExternalPtr(converter, R_NilValue, converter_shelter));
   R_RegisterCFinalizer(converter_xptr, &finalize_converter);
@@ -73,6 +74,7 @@ SEXP nanoarrow_converter_from_type(enum VectorType vector_type) {
   converter->capacity = 0;
   converter->n_children = 0;
   converter->children = NULL;
+  converter->keep_chunks = 0;
 
   converter->ptype_view.vector_type = vector_type;
   converter->ptype_view.ptype = R_NilValue;
@@ -181,8 +183,12 @@ static int set_converter_children_schema(SEXP converter_xptr, SEXP schema_xptr) 
   }
 
   SEXP child_converter_xptrs = VECTOR_ELT(converter_shelter, 3);
+  // The elements of a list must match its ptype, and those of a union have gaps
+  int copy_chunks = converter->keep_chunks == -1 ||
+                    converter->schema_view.storage_type != NANOARROW_TYPE_STRUCT;
 
   for (R_xlen_t i = 0; i < converter->n_children; i++) {
+    converter->children[i]->keep_chunks = copy_chunks ? -1 : 0;
     SEXP child_converter_xptr = VECTOR_ELT(child_converter_xptrs, i);
     SEXP child_schema_xptr = PROTECT(borrow_schema_child_xptr(schema_xptr, i));
     int result = nanoarrow_converter_set_schema(child_converter_xptr, child_schema_xptr);
@@ -310,6 +316,9 @@ int nanoarrow_converter_set_schema(SEXP converter_xptr, SEXP schema_xptr) {
       converter->ptype_view.vector_type == VECTOR_TYPE_DATA_FRAME ||
       converter->ptype_view.vector_type == VECTOR_TYPE_MATRIX) {
     set_converter_children_schema(converter_xptr, schema_xptr);
+  } else if (converter->ptype_view.vector_type == VECTOR_TYPE_OTHER &&
+             converter->keep_chunks == 0) {
+    converter->keep_chunks = nanoarrow_ptype_has_vec_restore(converter->ptype_view.ptype);
   }
 
   return NANOARROW_OK;

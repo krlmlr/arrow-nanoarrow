@@ -28,6 +28,16 @@ dispatching on \code{to}: developers may implement their own S3 methods for
 custom vector types.
 }
 \details{
+When an array stream is converted, the results for each array are copied into a
+vector with the attributes of \code{to}. There is an exception for classes with
+their own \code{\link[vctrs:vec_restore]{vctrs::vec_restore()}} method if vctrs is loaded: the results are used
+as they are, combined with \code{\link[vctrs:vec_c]{vctrs::vec_c()}} if there are several. Attributes
+such as a coordinate reference system are then those returned by the
+\code{convert_array()} method, not those of \code{to}, and a method that returns a bare
+vector gives a bare vector. This applies to streams and the columns of their
+data frames, but not to elements of lists and unions, record-style classes,
+factors, or subclasses of types that are converted internally such as \code{Date}.
+
 Note that unregistered extension types will by default issue a warning.
 Use \code{options(nanoarrow.warn_unregistered_extension = FALSE)} to disable
 this behaviour.
