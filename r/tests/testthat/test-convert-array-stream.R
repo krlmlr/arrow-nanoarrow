@@ -693,7 +693,8 @@ test_that("implements_vctrs() finds methods for vec_restore()", {
   # Global environment
   ptype <- structure(double(), class = c("some_class", "some_global_class"))
   df <- data.frame(a = 1:2)
-  df$b <- data.frame(c = structure(c(1, 2), class = class(ptype)))
+  df$b <- data.frame(c = 1:2)
+  df$b$c <- structure(c(1, 2), class = class(ptype))
   expect_false(implements_vctrs(ptype))
   expect_false(implements_vctrs(df))
 
