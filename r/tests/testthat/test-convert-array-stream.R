@@ -596,6 +596,26 @@ test_that("convert array stream combines chunks from unions and dictionaries", {
     new_text_number2(c(NA, NA, "1.50", "2", "3.0", NA, NA, "4.00", NA))
   )
 
+  # Without values of an extension type, nothing is converted for its child because
+  # the class may only support arrays of this type
+  s3_register(
+    "nanoarrow::convert_array_combiner",
+    "some_extension_class",
+    function(to, ...) function(chunks) stop("not called")
+  )
+  extension_ptype <- data.frame(int = integer())
+  extension_ptype$chr <- structure(double(), class = "some_extension_class")
+  extension_type <- na_extension(na_string(), "some_ext")
+  nanoarrow_array_set_schema(
+    union_int,
+    na_sparse_union(list(int = na_int32(), chr = extension_type))
+  )
+  result <- convert_array(union_int, extension_ptype)
+  expect_identical(
+    result$chr,
+    structure(c(NA_real_, NA_real_), class = "some_extension_class")
+  )
+
   # A dictionary of structs is converted as a whole
   dictionary <- data.frame(int = 1:2, chr = c("1.50", "2"))
   dictionary_array <- nanoarrow_array_modify(
@@ -663,6 +683,19 @@ test_that("convert array stream checks the result of convert_array_combiner()", 
   result <- convert(NULL, new_other_class)
   expect_s3_class(result, "some_combined_class")
   expect_identical(as.double(result), c(1, 2, 3))
+
+  # The generic is only called if there is something to convert
+  ptype <- structure(double(), class = "some_combined_class", combiner = 1)
+  stream <- basic_array_stream(list(), schema = na_double())
+  expect_identical(convert_array_stream(stream, ptype), ptype)
+
+  # The call doesn't contain the chunks
+  sys_call <- NULL
+  convert(function(chunks) {
+    sys_call <<- sys.call()
+    unlist(chunks)
+  })
+  expect_identical(sys_call, quote(combiner(chunks)))
 
   expect_error(convert("not a function"), "to return a function or NULL")
   expect_error(convert(function(chunks) stop("can't combine")), "can't combine")

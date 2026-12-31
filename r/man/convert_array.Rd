@@ -40,11 +40,13 @@ copied into a vector with the attributes of \code{to}. If a class has attributes
 that run parallel to its elements, implement a \code{convert_array_combiner()}
 method as well. It returns a function that is called with a list of two or
 more results of \code{convert_array()}, in order, and returns a vector with all of
-their elements; a single result is used as-is. For unions,
-\code{convert_array()} must also support null arrays for the class, and for
-dictionaries of structs, the class needs a \code{[} method. The method is not called
-for record-style classes or classes that inherit from \code{data.frame}, \code{Date},
-\code{POSIXct}, \code{difftime}, \code{integer64}, \code{blob}, or \code{vctrs_list_of}.
+their elements, with the storage type of \code{to} and without dimensions. A single
+result is used as-is. For unions, \code{convert_array()} must also support null
+arrays for the class, which a \code{\link[=convert_array_extension]{convert_array_extension()}} method alone does not
+provide, and for dictionaries of structs, the class needs a \code{[} method. The
+method is not called for matrices, record-style classes, or classes that inherit
+from \code{data.frame}, \code{Date}, \code{POSIXct}, \code{difftime}, \code{integer64}, \code{blob},
+\code{vctrs_list_of}, \code{vctrs_unspecified}, or \code{nanoarrow_vctr}.
 
 Note that unregistered extension types will by default issue a warning.
 Use \code{options(nanoarrow.warn_unregistered_extension = FALSE)} to disable

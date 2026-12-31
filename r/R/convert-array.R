@@ -29,11 +29,13 @@
 #' that run parallel to its elements, implement a `convert_array_combiner()`
 #' method as well. It returns a function that is called with a list of two or
 #' more results of `convert_array()`, in order, and returns a vector with all of
-#' their elements; a single result is used as-is. For unions,
-#' `convert_array()` must also support null arrays for the class, and for
-#' dictionaries of structs, the class needs a `[` method. The method is not called
-#' for record-style classes or classes that inherit from `data.frame`, `Date`,
-#' `POSIXct`, `difftime`, `integer64`, `blob`, or `vctrs_list_of`.
+#' their elements, with the storage type of `to` and without dimensions. A single
+#' result is used as-is. For unions, `convert_array()` must also support null
+#' arrays for the class, which a [convert_array_extension()] method alone does not
+#' provide, and for dictionaries of structs, the class needs a `[` method. The
+#' method is not called for matrices, record-style classes, or classes that inherit
+#' from `data.frame`, `Date`, `POSIXct`, `difftime`, `integer64`, `blob`,
+#' `vctrs_list_of`, `vctrs_unspecified`, or `nanoarrow_vctr`.
 #'
 #' Note that unregistered extension types will by default issue a warning.
 #' Use `options(nanoarrow.warn_unregistered_extension = FALSE)` to disable

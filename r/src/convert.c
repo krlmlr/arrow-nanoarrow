@@ -57,8 +57,8 @@ SEXP nanoarrow_converter_from_type(enum VectorType vector_type) {
   }
 
   // 0: ptype, 1: schema_xptr, 2: array_xptr, 3: children, 4: result,
-  // 5: combiner, 6: chunks, 7: chunks_tail
-  SEXP converter_shelter = PROTECT(Rf_allocVector(VECSXP, 8));
+  // 5: combiner, 6: chunks, 7: chunks_tail, 8: null_chunk
+  SEXP converter_shelter = PROTECT(Rf_allocVector(VECSXP, 9));
   SEXP converter_xptr =
       PROTECT(R_MakeExternalPtr(converter, R_NilValue, converter_shelter));
   R_RegisterCFinalizer(converter_xptr, &finalize_converter);
@@ -73,6 +73,7 @@ SEXP nanoarrow_converter_from_type(enum VectorType vector_type) {
   converter->size = 0;
   converter->capacity = 0;
   converter->n_children = 0;
+  converter->combiner_resolved = 0;
   converter->children = NULL;
   converter->chunks_size = 0;
 
@@ -224,20 +225,6 @@ static int set_converter_children_array(SEXP converter_xptr, SEXP array_xptr) {
   return NANOARROW_OK;
 }
 
-// Calls convert_array_combiner() to find out if the class of ptype needs more than
-// copying the values of each chunk into a preallocated vector
-static SEXP call_convert_array_combiner(SEXP ptype) {
-  SEXP fun = PROTECT(Rf_install("convert_array_combiner"));
-  SEXP call = PROTECT(Rf_lang2(fun, ptype));
-  SEXP combiner = PROTECT(Rf_eval(call, nanoarrow_ns_pkg));
-  if (combiner != R_NilValue && !Rf_isFunction(combiner)) {
-    Rf_error("Expected convert_array_combiner() to return a function or NULL");
-  }
-
-  UNPROTECT(3);
-  return combiner;
-}
-
 SEXP nanoarrow_converter_from_ptype(SEXP ptype) {
   SEXP converter_xptr = PROTECT(nanoarrow_converter_from_type(VECTOR_TYPE_NULL));
   SEXP converter_shelter = R_ExternalPtrProtected(converter_xptr);
@@ -301,11 +288,6 @@ SEXP nanoarrow_converter_from_ptype(SEXP ptype) {
   converter->ptype_view.ptype = ptype;
   converter->ptype_view.sexp_type = TYPEOF(ptype);
   SET_VECTOR_ELT(converter_shelter, 0, ptype);
-
-  if (converter->ptype_view.vector_type == VECTOR_TYPE_OTHER && Rf_isObject(ptype) &&
-      !nanoarrow_ptype_is_nanoarrow_vctr(ptype)) {
-    SET_VECTOR_ELT(converter_shelter, 5, call_convert_array_combiner(ptype));
-  }
 
   UNPROTECT(1);
   return converter_xptr;
@@ -474,8 +456,11 @@ SEXP nanoarrow_converter_release_result(SEXP converter_xptr) {
   // shelter of the converter and return it
   SEXP result = PROTECT(VECTOR_ELT(converter_shelter, 4));
   SET_VECTOR_ELT(converter_shelter, 4, R_NilValue);
-  SET_VECTOR_ELT(converter_shelter, 6, R_NilValue);
-  SET_VECTOR_ELT(converter_shelter, 7, R_NilValue);
+  if (converter->chunks_size != 0) {
+    SET_VECTOR_ELT(converter_shelter, 6, R_NilValue);
+    SET_VECTOR_ELT(converter_shelter, 7, R_NilValue);
+    converter->chunks_size = 0;
+  }
 
   // Reset the converter state
   converter->dst.vec_sexp = R_NilValue;
@@ -483,7 +468,6 @@ SEXP nanoarrow_converter_release_result(SEXP converter_xptr) {
   converter->dst.length = 0;
   converter->size = 0;
   converter->capacity = 0;
-  converter->chunks_size = 0;
 
   UNPROTECT(1);
   return result;

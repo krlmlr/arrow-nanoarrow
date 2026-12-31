@@ -28,9 +28,6 @@
 // true if ptype is a data.frame or is an S3 list with names.
 int nanoarrow_ptype_is_data_frame(SEXP ptype);
 
-// Returns true if ptype collects its chunks as a nanoarrow_vctr
-int nanoarrow_ptype_is_nanoarrow_vctr(SEXP ptype);
-
 // Returns the number of rows in a data.frame in a way that is least likely to
 // expand the attr(x, "row.names")
 R_xlen_t nanoarrow_data_frame_size(SEXP x);

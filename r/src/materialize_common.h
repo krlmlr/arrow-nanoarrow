@@ -106,6 +106,8 @@ struct RConverter {
   R_xlen_t capacity;
   R_xlen_t n_children;
   struct RConverter** children;
+  // Whether convert_array_combiner() was called for the ptype
+  int combiner_resolved;
   // The number of elements covered by the chunks kept for a combiner
   R_xlen_t chunks_size;
 };
