@@ -57,8 +57,8 @@ SEXP nanoarrow_converter_from_type(enum VectorType vector_type) {
   }
 
   // 0: ptype, 1: schema_xptr, 2: array_xptr, 3: children, 4: result,
-  // 5: chunks, 6: chunks_tail, 7: positions
-  SEXP converter_shelter = PROTECT(Rf_allocVector(VECSXP, 8));
+  // 5: chunks (as a pairlist, last chunk first)
+  SEXP converter_shelter = PROTECT(Rf_allocVector(VECSXP, 6));
   SEXP converter_xptr =
       PROTECT(R_MakeExternalPtr(converter, R_NilValue, converter_shelter));
   R_RegisterCFinalizer(converter_xptr, &finalize_converter);
@@ -75,7 +75,6 @@ SEXP nanoarrow_converter_from_type(enum VectorType vector_type) {
   converter->n_children = 0;
   converter->children = NULL;
   converter->keep_chunks = 0;
-  converter->chunks_size = 0;
 
   converter->ptype_view.vector_type = vector_type;
   converter->ptype_view.ptype = R_NilValue;
@@ -184,8 +183,12 @@ static int set_converter_children_schema(SEXP converter_xptr, SEXP schema_xptr) 
   }
 
   SEXP child_converter_xptrs = VECTOR_ELT(converter_shelter, 3);
+  int in_union = converter->keep_chunks == -1 ||
+                 converter->schema_view.storage_type == NANOARROW_TYPE_DENSE_UNION ||
+                 converter->schema_view.storage_type == NANOARROW_TYPE_SPARSE_UNION;
 
   for (R_xlen_t i = 0; i < converter->n_children; i++) {
+    converter->children[i]->keep_chunks = in_union ? -1 : 0;
     SEXP child_converter_xptr = VECTOR_ELT(child_converter_xptrs, i);
     SEXP child_schema_xptr = PROTECT(borrow_schema_child_xptr(schema_xptr, i));
     int result = nanoarrow_converter_set_schema(child_converter_xptr, child_schema_xptr);
@@ -264,7 +267,6 @@ SEXP nanoarrow_converter_from_ptype(SEXP ptype) {
       converter->ptype_view.vector_type = VECTOR_TYPE_INTEGER64;
     } else {
       converter->ptype_view.vector_type = VECTOR_TYPE_OTHER;
-      converter->keep_chunks = nanoarrow_ptype_implements_vctrs(ptype);
     }
   } else {
     switch (TYPEOF(ptype)) {
@@ -314,6 +316,9 @@ int nanoarrow_converter_set_schema(SEXP converter_xptr, SEXP schema_xptr) {
       converter->ptype_view.vector_type == VECTOR_TYPE_DATA_FRAME ||
       converter->ptype_view.vector_type == VECTOR_TYPE_MATRIX) {
     set_converter_children_schema(converter_xptr, schema_xptr);
+  } else if (converter->ptype_view.vector_type == VECTOR_TYPE_OTHER &&
+             converter->keep_chunks == 0) {
+    converter->keep_chunks = nanoarrow_ptype_has_vec_restore(converter->ptype_view.ptype);
   }
 
   return NANOARROW_OK;
@@ -377,7 +382,8 @@ void nanoarrow_converter_reserve(SEXP converter_xptr, R_xlen_t additional_size) 
 
   SEXP result_sexp;
   if (converter->ptype_view.ptype != R_NilValue) {
-    result_sexp = PROTECT(nanoarrow_materialize_realloc(converter, additional_size));
+    result_sexp = PROTECT(
+        nanoarrow_materialize_realloc(converter->ptype_view.ptype, additional_size));
   } else {
     result_sexp =
         PROTECT(nanoarrow_alloc_type(converter->ptype_view.vector_type, additional_size));
@@ -456,12 +462,6 @@ SEXP nanoarrow_converter_release_result(SEXP converter_xptr) {
   // shelter of the converter and return it
   SEXP result = PROTECT(VECTOR_ELT(converter_shelter, 4));
   SET_VECTOR_ELT(converter_shelter, 4, R_NilValue);
-  if (converter->keep_chunks) {
-    SET_VECTOR_ELT(converter_shelter, 5, R_NilValue);
-    SET_VECTOR_ELT(converter_shelter, 6, R_NilValue);
-    SET_VECTOR_ELT(converter_shelter, 7, R_NilValue);
-    converter->chunks_size = 0;
-  }
 
   // Reset the converter state
   converter->dst.vec_sexp = R_NilValue;

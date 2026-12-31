@@ -21,11 +21,6 @@
 
 - Cache strings accessed through ALTREP vectors so repeated reads reuse their
   R strings, including across garbage collections (#952).
-- Keep attributes that depend on the data when converting an array stream, a list,
-  or a union to a class with a `vctrs::vec_restore()` method, if vctrs is loaded.
-  The data must now fit `to`: this fails if metadata such as a unit or a coordinate
-  reference system differs and can't be cast, where the metadata of the data was
-  ignored before, or kept for a stream with a single batch.
 
 # nanoarrow 0.9.0
 

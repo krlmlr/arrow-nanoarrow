@@ -76,9 +76,8 @@ convert_array_stream <- function(array_stream, to = NULL, size = NULL, n = Inf) 
 
     # If there is exactly one batch, use convert_array(). Converting a single
     # array currently takes a more efficient code path for types that can be
-    # converted as ALTREP (e.g., strings). Classes that implement vctrs are cast to
-    # `to`, regardless of the number of batches.
-    if (batch_info$n == 1L && !implements_vctrs(to)) {
+    # converted as ALTREP (e.g., strings).
+    if (batch_info$n == 1L) {
       array <- batch_info$stream$get_next(schema)
       return(.Call(nanoarrow_c_convert_array, array, to))
     }

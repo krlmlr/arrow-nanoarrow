@@ -28,12 +28,10 @@ dispatching on \code{to}: developers may implement their own S3 methods for
 custom vector types.
 }
 \details{
-When an array stream, a list, or a union is converted, the values of each result
-are copied into a vector with the attributes of \code{to}. If vctrs is loaded and the
-class has a \code{\link[vctrs:vec_restore]{vctrs::vec_restore()}} method, which it needs for attributes that
-depend on the data, the results are cast to \code{to} and combined with vctrs instead.
-This excludes record-style classes, factors, and subclasses of vector types that
-are converted internally, such as \code{Date}.
+When several arrays are converted to a class with a \code{\link[vctrs:vec_restore]{vctrs::vec_restore()}}
+method and vctrs is loaded, the results are combined with \code{\link[vctrs:vec_c]{vctrs::vec_c()}}, and
+attributes such as a unit are those of the data. For other classes and in unions,
+the values are copied into a vector with the attributes of \code{to}.
 
 Note that unregistered extension types will by default issue a warning.
 Use \code{options(nanoarrow.warn_unregistered_extension = FALSE)} to disable
