@@ -57,7 +57,7 @@ SEXP nanoarrow_converter_from_type(enum VectorType vector_type) {
   }
 
   // 0: ptype, 1: schema_xptr, 2: array_xptr, 3: children, 4: result,
-  // 5: chunks, 6: chunks_tail, 7: null_chunk
+  // 5: chunks, 6: chunks_tail, 7: positions
   SEXP converter_shelter = PROTECT(Rf_allocVector(VECSXP, 8));
   SEXP converter_xptr =
       PROTECT(R_MakeExternalPtr(converter, R_NilValue, converter_shelter));
@@ -74,7 +74,7 @@ SEXP nanoarrow_converter_from_type(enum VectorType vector_type) {
   converter->capacity = 0;
   converter->n_children = 0;
   converter->children = NULL;
-  converter->keep_chunks = -1;
+  converter->keep_chunks = 0;
   converter->chunks_size = 0;
 
   converter->ptype_view.vector_type = vector_type;
@@ -264,6 +264,7 @@ SEXP nanoarrow_converter_from_ptype(SEXP ptype) {
       converter->ptype_view.vector_type = VECTOR_TYPE_INTEGER64;
     } else {
       converter->ptype_view.vector_type = VECTOR_TYPE_OTHER;
+      converter->keep_chunks = nanoarrow_ptype_implements_vctrs(ptype);
     }
   } else {
     switch (TYPEOF(ptype)) {
@@ -376,8 +377,7 @@ void nanoarrow_converter_reserve(SEXP converter_xptr, R_xlen_t additional_size) 
 
   SEXP result_sexp;
   if (converter->ptype_view.ptype != R_NilValue) {
-    result_sexp = PROTECT(
-        nanoarrow_materialize_realloc(converter->ptype_view.ptype, additional_size));
+    result_sexp = PROTECT(nanoarrow_materialize_realloc(converter, additional_size));
   } else {
     result_sexp =
         PROTECT(nanoarrow_alloc_type(converter->ptype_view.vector_type, additional_size));
@@ -456,9 +456,10 @@ SEXP nanoarrow_converter_release_result(SEXP converter_xptr) {
   // shelter of the converter and return it
   SEXP result = PROTECT(VECTOR_ELT(converter_shelter, 4));
   SET_VECTOR_ELT(converter_shelter, 4, R_NilValue);
-  if (converter->chunks_size != 0) {
+  if (converter->keep_chunks) {
     SET_VECTOR_ELT(converter_shelter, 5, R_NilValue);
     SET_VECTOR_ELT(converter_shelter, 6, R_NilValue);
+    SET_VECTOR_ELT(converter_shelter, 7, R_NilValue);
     converter->chunks_size = 0;
   }
 

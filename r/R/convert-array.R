@@ -24,10 +24,12 @@
 #' dispatching on `to`: developers may implement their own S3 methods for
 #' custom vector types.
 #'
-#' When an array stream or a list is converted, the values of each result are
-#' copied into a vector with the attributes of `to`. If vctrs is loaded and the
+#' When an array stream, a list, or a union is converted, the values of each result
+#' are copied into a vector with the attributes of `to`. If vctrs is loaded and the
 #' class has a [vctrs::vec_restore()] method, which it needs for attributes that
-#' depend on the data, the results are combined with [vctrs::vec_c()] instead.
+#' depend on the data, the results are cast to `to` and combined with vctrs instead.
+#' This excludes record-style classes, factors, and subclasses of vector types that
+#' are converted internally, such as `Date`.
 #'
 #' Note that unregistered extension types will by default issue a warning.
 #' Use `options(nanoarrow.warn_unregistered_extension = FALSE)` to disable
@@ -150,9 +152,9 @@ convert_fallback_other <- function(array, offset, length, to) {
   convert_array(array, to, .from_c = TRUE)
 }
 
-# The functions below are called from C to combine chunks of a class that implements
-# vctrs. A class needs its own vec_restore() method if its attributes depend on the
-# data. The methods in vctrs, e.g., for vctrs_vctr, only restore the attributes of
+# The chunks of a class that implements vctrs are combined with vctrs because copying
+# their values loses attributes that depend on the data. These need a vec_restore()
+# method. The methods in vctrs, e.g., for vctrs_vctr, only restore the attributes of
 # the prototype, which copying the values does as well.
 implements_vctrs <- function(x) {
   if (!is.object(x) || !isNamespaceLoaded("vctrs")) {
@@ -161,24 +163,89 @@ implements_vctrs <- function(x) {
     return(any(vapply(x, implements_vctrs, logical(1))))
   }
 
+  # These are never converted by a convert_array() method, are record-style vectors,
+  # or rely on the levels of the prototype
+  if (inherits(x, copied_classes) || (is.list(x) && !is.null(names(x)))) {
+    return(FALSE)
+  }
+
+  # As in vctrs, the first method counts and superclasses of S4 classes don't.
+  # utils::getS3method() is too slow for data frames with many columns.
   ns <- asNamespace("vctrs")
-  for (cls in class(x)) {
-    method <- utils::getS3method("vec_restore", cls, optional = TRUE, envir = ns)
-    if (!is.null(method) && !identical(topenv(environment(method)), ns)) {
-      return(TRUE)
+  methods <- ns[[".__S3MethodsTable__."]]
+  for (name in paste0("vec_restore.", class(x))) {
+    method <- get0(name, globalenv(), mode = "function", inherits = FALSE) %||%
+      get0(name, methods, mode = "function", inherits = FALSE)
+    if (!is.null(method)) {
+      return(!identical(topenv(environment(method)), ns))
     }
   }
 
   FALSE
 }
 
-combine_chunks <- function(chunks, to) {
-  vctrs::vec_c(!!!chunks, .ptype = to)
+copied_classes <- c(
+  "factor",
+  "Date",
+  "POSIXct",
+  "difftime",
+  "integer64",
+  "blob",
+  "vctrs_list_of",
+  "vctrs_unspecified",
+  "nanoarrow_vctr"
+)
+
+# Called from C. This is vctrs::vec_c() with fewer calls to the methods of the class,
+# which make up most of the time if there are many chunks. For a union child,
+# positions maps the elements of the result to the elements of the chunks.
+combine_chunks <- function(chunks, positions, to, schema) {
+  if (length(chunks) == 1 && has_prototype(chunks[[1]], to)) {
+    result <- chunks[[1]]
+  } else {
+    chunks <- tryCatch(
+      lapply(chunks, cast_chunk, to),
+      error = function(e) stop_cant_combine_chunks(e, to, schema)
+    )
+
+    proxies <- lapply(chunks, vctrs::vec_proxy)
+    proxy <- vctrs::vec_c(!!!proxies, .ptype = vctrs::vec_proxy(to))
+    result <- vctrs::vec_restore(proxy, to)
+  }
+
+  if (is.null(positions)) {
+    result
+  } else {
+    vctrs::vec_slice(result, positions)
+  }
 }
 
-# Used for the elements of a union child that belong to another child
-new_null_chunk <- function(length, to) {
-  vctrs::vec_init(to, length)
+cast_chunk <- function(x, to) {
+  if (has_prototype(x, to)) x else vctrs::vec_cast(x, to, x_arg = "")
+}
+
+has_prototype <- function(x, to) {
+  # Try the cheap comparison first
+  identical(attributes(x), attributes(to)) ||
+    identical(vctrs::vec_slice(x, 0L), to)
+}
+
+stop_cant_combine_chunks <- function(e, to, schema) {
+  name <- schema$name
+  stop(
+    sprintf(
+      paste0(
+        "Can't convert %sto the class of `to` <%s>.\n",
+        "Use a `to` with the same metadata as the data, e.g., the same unit or ",
+        "coordinate reference system, or implement vctrs::vec_cast() for the class.\n",
+        "Caused by: %s"
+      ),
+      if (is.null(name) || identical(name, "")) "" else sprintf("`%s` ", name),
+      paste(class(to), collapse = "/"),
+      conditionMessage(e)
+    ),
+    call. = FALSE
+  )
 }
 
 #' @export

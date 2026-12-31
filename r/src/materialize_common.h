@@ -106,9 +106,9 @@ struct RConverter {
   R_xlen_t capacity;
   R_xlen_t n_children;
   struct RConverter** children;
-  // Whether chunks are kept for vctrs::vec_c() instead of copied, or -1 if unknown
+  // Whether chunks are kept to combine them with vctrs instead of copied
   int keep_chunks;
-  // The number of elements covered by the chunks kept
+  // The number of elements in the chunks kept
   R_xlen_t chunks_size;
 };
 
