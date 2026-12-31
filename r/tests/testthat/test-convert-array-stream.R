@@ -525,11 +525,21 @@ test_that("convert array stream combines chunks of classes that implement vctrs"
   expect_identical(convert_array_stream(stream, list_ptype), expected)
 
   # Columns of a data.frame in a list
-  chunk <- vctrs::list_of(new_df(c("1.50", "2")), new_df("3.0"))
+  item <- as_nanoarrow_array(new_df(c("1.50", "2", "3.0")))
+  chunk <- nanoarrow_array_modify(
+    nanoarrow_array_init(na_list(infer_nanoarrow_schema(item))),
+    list(
+      length = 2L,
+      null_count = 0L,
+      buffers = list(NULL, c(0L, 2L, 3L)),
+      children = list(item)
+    )
+  )
   stream <- basic_array_stream(list(chunk, chunk))
   result <- convert_array_stream(stream, vctrs::list_of(.ptype = new_df(ptype)))
   expect_identical(result[[1]], new_df(new_text_number(c("1.50", "2"))))
-  expect_identical(result[[4]], new_df(new_text_number("3.0")))
+  expect_identical(result[[4]]$b, new_text_number("3.0"))
+  expect_identical(result[[4]]$c$e, new_text_number("3.0"))
 
   # Children of a union
   ptype <- data.frame(int = integer())
@@ -566,6 +576,40 @@ test_that("convert array stream combines chunks of classes that implement vctrs"
     result$chr,
     new_text_number(c(NA, NA, "1.50", "2", "3.0", NA, NA, "4.00", NA))
   )
+
+  union_dense <- nanoarrow_array_modify(
+    nanoarrow_array_init(
+      na_dense_union(list(int = na_int32(), chr = na_string()))
+    ),
+    list(
+      length = 6L,
+      null_count = 0L,
+      buffers = list(as.raw(c(1, 1, 0, 1, 0, 0)), c(0L, 1L, 0L, 3L, 1L, 2L)),
+      children = list(1:3, c("3.0", "4.00", "unused", "5"))
+    )
+  )
+  stream <- basic_array_stream(list(union_dense, union_dense))
+  result <- convert_array_stream(stream, ptype)
+  expect_identical(result$int, rep(c(NA, NA, 1L, NA, 2L, 3L), 2))
+  expect_identical(
+    result$chr,
+    new_text_number(rep(c("3.0", "4.00", NA, "5", NA, NA), 2))
+  )
+
+  # Elements of a list with differing numbers of missing values
+  union_list <- nanoarrow_array_modify(
+    nanoarrow_array_init(na_list(infer_nanoarrow_schema(union_mixed))),
+    list(
+      length = 3L,
+      null_count = 0L,
+      buffers = list(NULL, c(0L, 1L, 3L, 5L)),
+      children = list(union_mixed)
+    )
+  )
+  result <- convert_array(union_list, vctrs::list_of(.ptype = ptype))
+  expect_identical(result[[1]]$chr, new_text_number("3.0"))
+  expect_identical(result[[2]]$chr, new_text_number(c(NA_character_, NA_character_)))
+  expect_identical(result[[3]]$chr, new_text_number(c("4.00", NA)))
 
   # A dictionary of structs is converted as a whole
   dictionary <- data.frame(int = 1:2, chr = c("1.50", "2"))
@@ -641,6 +685,131 @@ test_that("convert array stream checks chunks of classes that implement vctrs", 
   )
 })
 
+test_that("convert array stream casts chunks of classes that implement vctrs", {
+  skip_if_not_installed("vctrs")
+
+  # The unit is always that of the data
+  new_length <- function(x = double(), unit = "m") {
+    structure(x, unit = unit, class = "some_length")
+  }
+  s3_register(
+    "nanoarrow::convert_array",
+    "some_length",
+    function(array, to, ...) new_length(convert_array(array, double()), "cm")
+  )
+  s3_register(
+    "vctrs::vec_restore",
+    "some_length",
+    function(x, to, ...) new_length(as.double(x), attr(to, "unit"))
+  )
+  loadNamespace("vctrs")
+
+  new_df <- function(x) {
+    df <- data.frame(a = seq_along(x))
+    df$b <- x
+    df
+  }
+
+  # The result must not depend on the number of chunks
+  convert_all <- function(to) {
+    one <- basic_array_stream(list(c(1, 2)))
+    one_size <- basic_array_stream(list(c(1, 2)))
+    two <- basic_array_stream(list(1, 2))
+    df_one <- basic_array_stream(list(new_df(c(1, 2))))
+    df_two <- basic_array_stream(list(new_df(1), new_df(2)))
+    list_array <- as_nanoarrow_array(vctrs::list_of(c(1, 2)))
+    list(
+      function() convert_array_stream(one, to),
+      function() convert_array_stream(one_size, to, size = 2),
+      function() convert_array_stream(two, to),
+      function() convert_array_stream(df_one, new_df(to))$b,
+      function() convert_array_stream(df_two, new_df(to))$b,
+      function() convert_array(list_array, vctrs::list_of(.ptype = to))[[1]]
+    )
+  }
+
+  for (convert in convert_all(new_length(unit = "cm"))) {
+    expect_identical(convert(), new_length(c(1, 2), "cm"))
+  }
+
+  for (convert in convert_all(new_length(unit = "m"))) {
+    expect_error(convert(), "to the class of `to` <some_length>.*same metadata")
+  }
+  stream <- basic_array_stream(list(new_df(1), new_df(2)))
+  expect_error(convert_array_stream(stream, new_df(new_length())), "convert `b` to")
+
+  # A single array is not cast
+  array <- as_nanoarrow_array(1)
+  expect_identical(convert_array(array, new_length()), new_length(1, "cm"))
+
+  s3_register("vctrs::vec_cast", "some_length.some_length", function(x, to, ...) {
+    if (attr(x, "unit") == "cm" && attr(to, "unit") == "m") {
+      new_length(as.double(x) / 100)
+    } else {
+      x
+    }
+  })
+  for (convert in convert_all(new_length(unit = "m"))) {
+    expect_equal(convert(), new_length(c(0.01, 0.02)))
+  }
+})
+
+test_that("convert array stream copies chunks if vctrs is not loaded", {
+  skip_on_cran()
+  skip_if_not_installed("vctrs")
+  # The new process needs an installed version, not one from pkgload::load_all()
+  path <- getNamespaceInfo("nanoarrow", "path")
+  skip_if_not(file.exists(file.path(path, "Meta", "package.rds")))
+
+  code <- bquote({
+    .libPaths(.(unique(c(dirname(path), .libPaths()))))
+    register <- function(generic, method, package) {
+      registerS3method(generic, "some_class", method, envir = asNamespace(package))
+    }
+    new <- function(x, text) structure(x, text = text, class = "some_class")
+    register(
+      "convert_array",
+      function(array, to, ...) {
+        x <- nanoarrow::convert_array(array, double())
+        new(x, as.character(x))
+      },
+      "nanoarrow"
+    )
+    convert <- function() {
+      stream <- nanoarrow::basic_array_stream(list(c(1, 2), 3))
+      result <- nanoarrow::convert_array_stream(stream, new(double(), character()))
+      paste(attr(result, "text"), collapse = " ")
+    }
+
+    cat("not loaded:", convert(), isNamespaceLoaded("vctrs"), "\n")
+    register(
+      "vec_proxy",
+      function(x, ...) vctrs::data_frame(x = as.double(x), text = attr(x, "text")),
+      "vctrs"
+    )
+    cat("loaded, no method:", convert(), isNamespaceLoaded("vctrs"), "\n")
+    register("vec_restore", function(x, to, ...) new(x$x, x$text), "vctrs")
+    cat("loaded:", convert(), isNamespaceLoaded("vctrs"), "\n")
+  })
+  script <- tempfile(fileext = ".R")
+  on.exit(unlink(script))
+  writeLines(deparse(code), script)
+
+  output <- system2(
+    file.path(R.home("bin"), "Rscript"),
+    c("--vanilla", shQuote(script)),
+    stdout = TRUE
+  )
+  expect_identical(
+    trimws(output),
+    c(
+      "not loaded:  FALSE",
+      "loaded, no method:  TRUE",
+      "loaded: 1 2 3 TRUE"
+    )
+  )
+})
+
 test_that("convert array stream copies chunks of classes that don't implement vctrs", {
   skip_if_not_installed("vctrs")
   loadNamespace("vctrs")
@@ -703,4 +872,16 @@ test_that("implements_vctrs() finds methods for vec_restore()", {
   on.exit(rm(list = method, envir = globalenv()))
   expect_true(implements_vctrs(ptype))
   expect_true(implements_vctrs(df))
+
+  # The first method counts, as in vctrs
+  class(ptype) <- c("some_global_class", "vctrs_vctr")
+  expect_true(implements_vctrs(ptype))
+  class(ptype) <- c("vctrs_vctr", "some_global_class")
+  expect_false(implements_vctrs(ptype))
+
+  # Converted internally or as record-style classes
+  class(ptype) <- c("some_global_class", "Date")
+  expect_false(implements_vctrs(ptype))
+  rcrd <- structure(list(a = double()), class = "some_global_class")
+  expect_false(implements_vctrs(rcrd))
 })
