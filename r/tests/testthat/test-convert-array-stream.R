@@ -489,7 +489,6 @@ test_that("convert array stream combines chunks with vctrs::vec_c()", {
   expect_identical(convert(list(double(), double())), new_points())
   expect_identical(convert(list(), new_points(1, "a")), new_points(crs = "a"))
 
-  # A single chunk is used as-is
   expect_identical(convert(list(c(3, 1, 2))), expected)
   expect_identical(convert(list(c(3, 1, 2)), size = 3), expected)
 
@@ -516,13 +515,13 @@ test_that("convert array stream combines chunks with vctrs::vec_c()", {
   expect_true(is_nanoarrow_altrep(result$a))
   expect_identical(result, new_df(expected))
 
-  # Elements of a list
-  array <- as_nanoarrow_array(vctrs::list_of(c(3, 1, 2), NULL, double(), 1))
-  result <- convert_array(array, vctrs::list_of(.ptype = new_points()))
-  expect_identical(
-    as.list(result),
-    list(expected, NULL, new_points(), new_points(1, "EPSG:4326"))
-  )
+  # The elements of a list are copied to match its ptype
+  array <- as_nanoarrow_array(vctrs::list_of(c(3, 1, 2), NULL, 1))
+  ptype <- vctrs::list_of(.ptype = new_points(crs = "a"))
+  result <- convert_array_stream(basic_array_stream(list(array, array)), ptype)
+  expect_identical(attr(result, "ptype"), new_points(crs = "a"))
+  expect_identical(as.double(result[[4]]), c(3, 1, 2))
+  expect_identical(attr(result[[4]], "crs"), "a")
 
   # The values of unions and of dictionaries of structs are copied
   union <- nanoarrow_array_modify(
@@ -556,6 +555,66 @@ test_that("convert array stream combines chunks with vctrs::vec_c()", {
   result <- convert_array_stream(basic_array_stream(list(array, array)), ptype)
   expect_identical(as.double(result$b), c(1, 3, 1, 1, 3, 1))
   expect_identical(attr(result$b, "crs"), "a")
+
+  # The same for a struct with an extension type, also if the ptype has rows
+  register_nanoarrow_extension(
+    "some_struct_ext",
+    nanoarrow_extension_spec(subclass = "some_struct_ext_cls")
+  )
+  on.exit(unregister_nanoarrow_extension("some_struct_ext"))
+  s3_register(
+    "nanoarrow::convert_array_extension",
+    "some_struct_ext_cls",
+    function(extension_spec, array, to, ...) dictionary
+  )
+  array <- as_nanoarrow_array(dictionary)
+  nanoarrow_array_set_schema(
+    array,
+    na_extension(infer_nanoarrow_schema(array), "some_struct_ext")
+  )
+  ptype <- data.frame(a = 1L)
+  ptype$b <- new_points(1, crs = "a")
+  result <- convert_array_stream(basic_array_stream(list(array, array)), ptype)
+  expect_identical(as.double(result$b), c(3, 1, 3, 1))
+  expect_identical(attr(result$b, "crs"), "a")
+})
+
+test_that("convert array stream uses a single chunk as-is", {
+  skip_if_not_installed("vctrs")
+
+  s3_register(
+    "nanoarrow::convert_array",
+    "some_single_class",
+    function(array, to, ...) {
+      structure(convert_array(array, double()), class = "some_single_class", a = 1)
+    }
+  )
+  s3_register(
+    "vctrs::vec_restore",
+    "some_single_class",
+    function(x, to, ...) stop("vec_restore() must not be called")
+  )
+  loadNamespace("vctrs")
+
+  ptype <- structure(double(), class = "some_single_class")
+  stream <- basic_array_stream(list(c(1, 2)))
+  expect_identical(
+    convert_array_stream(stream, ptype, size = 2),
+    structure(c(1, 2), class = "some_single_class", a = 1)
+  )
+})
+
+test_that("convert array stream keeps chunks of nanoarrow_vctr subclasses", {
+  skip_if_not_installed("vctrs")
+  s3_register("vctrs::vec_restore", "some_vctr_subclass", function(x, to, ...) x)
+  loadNamespace("vctrs")
+
+  ptype <- nanoarrow_vctr(na_string(), subclass = "some_vctr_subclass")
+  stream <- basic_array_stream(list(c("a", "b"), "c"))
+  result <- convert_array_stream(stream, ptype)
+  expect_s3_class(result, "some_vctr_subclass")
+  expect_length(attr(result, "chunks"), 2)
+  expect_identical(convert_array_stream(as_nanoarrow_array_stream(result)), c("a", "b", "c"))
 })
 
 test_that("convert array stream passes on errors when combining chunks", {
