@@ -441,3 +441,265 @@ test_that("convert array stream works for dictionaries of structs of dictionarie
     expected_reversed
   )
 })
+
+test_that("convert array stream combines chunks of classes that implement vctrs", {
+  skip_if_not_installed("vctrs")
+
+  # A class with an attribute that has one item for each element
+  new_text_number <- function(text = character()) {
+    structure(as.double(text), text = text, class = "text_number")
+  }
+  convert_array.text_number <- function(array, to, ...) {
+    new_text_number(convert_array(array, character()))
+  }
+  vec_proxy.text_number <- function(x, ...) {
+    vctrs::data_frame(text = attr(x, "text"))
+  }
+  vec_restore.text_number <- function(x, to, ...) {
+    new_text_number(x$text)
+  }
+  s3_register(
+    "nanoarrow::convert_array",
+    "text_number",
+    convert_array.text_number
+  )
+  s3_register("vctrs::vec_proxy", "text_number", vec_proxy.text_number)
+  s3_register("vctrs::vec_restore", "text_number", vec_restore.text_number)
+  loadNamespace("vctrs")
+
+  ptype <- new_text_number()
+  convert <- function(chunks, ...) {
+    stream <- basic_array_stream(chunks, schema = na_string())
+    convert_array_stream(stream, ptype, ...)
+  }
+
+  expect_identical(convert(list()), ptype)
+  expect_identical(convert(list(), size = 0), ptype)
+  expect_identical(convert(list(character(), character())), ptype)
+
+  expect_identical(convert(list("1.50")), new_text_number("1.50"))
+  expect_identical(convert(list("1.50"), size = 1), new_text_number("1.50"))
+
+  chunks <- list(c("1.50", NA), character(), "3.0", c("4", "5.000"))
+  expected <- new_text_number(c("1.50", NA, "3.0", "4", "5.000"))
+  expect_identical(convert(chunks), expected)
+  expect_identical(convert(chunks, size = 5), expected)
+  expected <- new_text_number(c("1.50", NA, "3.0"))
+  expect_identical(convert(chunks, n = 3), expected)
+  expect_identical(convert(chunks, size = 3, n = 3), expected)
+
+  expect_error(convert(chunks, size = 6), "Expected result of size 6 but got")
+  expect_error(convert(chunks, size = 4), "Expected to materialize 2 values")
+
+  # Columns of a data.frame
+  new_df <- function(x) {
+    df <- data.frame(a = seq_along(x))
+    df$b <- x
+    df$c <- data.frame(d = seq_along(x))
+    df$c$e <- x
+    df
+  }
+  stream <- basic_array_stream(
+    list(new_df(c("1.50", "2")), new_df(character()), new_df("3.0"))
+  )
+  expected <- new_df(new_text_number(c("1.50", "2", "3.0")))
+  expected$a <- expected$c$d <- c(1L, 2L, 1L)
+  expect_identical(convert_array_stream(stream, new_df(ptype)), expected)
+
+  stream <- basic_array_stream(list(), schema = infer_nanoarrow_schema(new_df("")))
+  expect_identical(convert_array_stream(stream, new_df(ptype)), new_df(ptype))
+
+  # Elements of a list
+  list_ptype <- vctrs::list_of(.ptype = ptype)
+  chunk1 <- vctrs::list_of(c("1.50", "2"), NULL, character(), .ptype = character())
+  chunk2 <- vctrs::list_of("3.0", .ptype = character())
+  expected <- vctrs::new_list_of(
+    list(new_text_number(c("1.50", "2")), NULL, ptype, new_text_number("3.0")),
+    ptype = ptype
+  )
+  expect_identical(
+    convert_array(as_nanoarrow_array(chunk1), list_ptype),
+    expected[1:3]
+  )
+  stream <- basic_array_stream(list(chunk1, chunk2))
+  expect_identical(convert_array_stream(stream, list_ptype), expected)
+
+  # Columns of a data.frame in a list
+  chunk <- vctrs::list_of(new_df(c("1.50", "2")), new_df("3.0"))
+  stream <- basic_array_stream(list(chunk, chunk))
+  result <- convert_array_stream(stream, vctrs::list_of(.ptype = new_df(ptype)))
+  expect_identical(result[[1]], new_df(new_text_number(c("1.50", "2"))))
+  expect_identical(result[[4]], new_df(new_text_number("3.0")))
+
+  # Children of a union
+  ptype <- data.frame(int = integer())
+  ptype$chr <- new_text_number()
+  new_union <- function(int, chr) {
+    type_ids <- as.raw(ifelse(is.na(chr), 0L, 1L))
+    nanoarrow_array_modify(
+      nanoarrow_array_init(
+        na_sparse_union(list(int = na_int32(), chr = na_string()))
+      ),
+      list(
+        length = length(int),
+        null_count = 0L,
+        buffers = list(type_ids),
+        children = list(int, chr)
+      )
+    )
+  }
+  union_int <- new_union(1:2, c(NA_character_, NA_character_))
+  union_chr <- new_union(c(NA, NA), c("1.50", "2"))
+  union_mixed <- new_union(c(NA, 1L, 2L, NA, 3L), c("3.0", NA, NA, "4.00", NA))
+
+  result <- convert_array(union_chr, ptype)
+  expect_identical(result$chr, new_text_number(c("1.50", "2")))
+
+  result <- convert_array(union_int, ptype)
+  expect_identical(result$int, 1:2)
+  expect_identical(result$chr, new_text_number(c(NA_character_, NA_character_)))
+
+  stream <- basic_array_stream(list(union_int, union_chr, union_mixed))
+  result <- convert_array_stream(stream, ptype)
+  expect_identical(result$int, c(1:2, NA, NA, NA, 1:2, NA, 3L))
+  expect_identical(
+    result$chr,
+    new_text_number(c(NA, NA, "1.50", "2", "3.0", NA, NA, "4.00", NA))
+  )
+
+  # A dictionary of structs is converted as a whole
+  dictionary <- data.frame(int = 1:2, chr = c("1.50", "2"))
+  dictionary_array <- nanoarrow_array_modify(
+    nanoarrow_array_init(
+      na_dictionary(infer_nanoarrow_schema(dictionary), na_int32())
+    ),
+    list(
+      length = 3L,
+      null_count = 0L,
+      buffers = list(NULL, c(1L, 0L, 1L)),
+      dictionary = dictionary
+    )
+  )
+  result <- convert_array(dictionary_array, ptype)
+  expect_identical(result$int, c(2L, 1L, 2L))
+  expect_identical(result$chr, new_text_number(c("2", "1.50", "2")))
+
+  stream <- basic_array_stream(list(dictionary_array, dictionary_array))
+  result <- convert_array_stream(stream, ptype)
+  expect_identical(
+    result$chr,
+    new_text_number(c("2", "1.50", "2", "2", "1.50", "2"))
+  )
+})
+
+test_that("convert array stream checks chunks of classes that implement vctrs", {
+  skip_if_not_installed("vctrs")
+
+  # The attributes of the prototype hold the functions
+  convert_array.some_vctrs_class <- function(array, to, ...) {
+    attr(to, "convert")(convert_array(array, double()), to)
+  }
+  vec_restore.some_vctrs_class <- function(x, to, ...) {
+    attr(to, "restore")(x, to)
+  }
+  s3_register(
+    "nanoarrow::convert_array",
+    "some_vctrs_class",
+    convert_array.some_vctrs_class
+  )
+  s3_register(
+    "vctrs::vec_restore",
+    "some_vctrs_class",
+    vec_restore.some_vctrs_class
+  )
+  loadNamespace("vctrs")
+
+  set_attributes <- function(x, to) {
+    attributes(x) <- attributes(to)
+    x
+  }
+  convert <- function(convert = set_attributes, restore = set_attributes) {
+    ptype <- structure(
+      double(),
+      class = "some_vctrs_class",
+      convert = convert,
+      restore = restore
+    )
+    convert_array_stream(basic_array_stream(list(c(1, 2), 3)), ptype)
+  }
+
+  result <- convert()
+  expect_s3_class(result, "some_vctrs_class")
+  expect_identical(as.double(result), c(1, 2, 3))
+
+  expect_error(convert(function(x, to) as.integer(x)), "Unexpected type")
+  expect_error(convert(function(x, to) 1), "of size 2 but got size 1")
+  expect_error(convert(function(x, to) x), "Can't convert")
+  expect_error(
+    convert(restore = function(x, to) set_attributes(x[0], to)),
+    "of size 3 but got size 0"
+  )
+})
+
+test_that("convert array stream copies chunks of classes that don't implement vctrs", {
+  skip_if_not_installed("vctrs")
+  loadNamespace("vctrs")
+
+  # Uses the attributes of the prototype for the values of all chunks
+  expect_copied <- function(class) {
+    convert_array_method <- function(array, to, ...) {
+      x <- convert_array(array, double())
+      structure(x, text = as.character(x), class = class)
+    }
+    s3_register("nanoarrow::convert_array", class[1], convert_array_method)
+
+    ptype <- structure(double(), text = "ptype", class = class)
+    expect_false(implements_vctrs(ptype))
+    expect_identical(
+      convert_array_stream(basic_array_stream(list(c(1, 2), 3)), ptype),
+      structure(c(1, 2, 3), text = "ptype", class = class)
+    )
+  }
+
+  expect_copied("some_class_without_methods")
+  expect_copied(c("some_vctr_without_methods", "vctrs_vctr"))
+
+  s3_register(
+    "base::c",
+    "some_class_with_c",
+    function(...) stop("c() must not be called")
+  )
+  expect_copied("some_class_with_c")
+
+  s3_register(
+    "vctrs::vec_proxy",
+    "some_class_with_proxy",
+    function(x, ...) stop("vec_proxy() must not be called")
+  )
+  expect_copied("some_class_with_proxy")
+})
+
+test_that("implements_vctrs() finds methods for vec_restore()", {
+  skip_if_not_installed("vctrs")
+  loadNamespace("vctrs")
+
+  expect_false(implements_vctrs(1))
+  expect_false(implements_vctrs(factor("a")))
+  expect_false(implements_vctrs(Sys.Date()))
+  expect_false(implements_vctrs(vctrs::new_vctr(1)))
+  expect_false(implements_vctrs(vctrs::list_of(1)))
+  expect_false(implements_vctrs(I(1)))
+
+  # Global environment
+  ptype <- structure(double(), class = c("some_class", "some_global_class"))
+  df <- data.frame(a = 1:2)
+  df$b <- data.frame(c = structure(c(1, 2), class = class(ptype)))
+  expect_false(implements_vctrs(ptype))
+  expect_false(implements_vctrs(df))
+
+  method <- "vec_restore.some_global_class"
+  assign(method, function(x, to, ...) x, envir = globalenv())
+  on.exit(rm(list = method, envir = globalenv()))
+  expect_true(implements_vctrs(ptype))
+  expect_true(implements_vctrs(df))
+})
