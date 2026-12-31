@@ -333,82 +333,105 @@ static void copy_vec_into(SEXP x, SEXP dst, R_xlen_t offset, R_xlen_t len) {
   }
 }
 
-static int has_combine_method(struct RConverter* converter) {
-  if (converter->has_combine_method == -1) {
-    SEXP fun = PROTECT(Rf_install("has_convert_array_combine_method"));
-    SEXP call = PROTECT(Rf_lang2(fun, converter->ptype_view.ptype));
-    SEXP result = PROTECT(Rf_eval(call, nanoarrow_ns_pkg));
-    converter->has_combine_method = Rf_asLogical(result) == TRUE;
-    UNPROTECT(3);
+static void check_combined(SEXP x, SEXP dst, R_xlen_t len) {
+  if (TYPEOF(x) != TYPEOF(dst) || nanoarrow_ptype_is_data_frame(x)) {
+    Rf_error("Unexpected type of converted chunk or combined chunks");
   }
 
-  return converter->has_combine_method;
+  if (Rf_getAttrib(x, R_DimSymbol) != R_NilValue) {
+    Rf_error("Unexpected dimensions of converted chunk or combined chunks");
+  }
+
+  if (Rf_xlength(x) != len) {
+    Rf_error("Expected converted chunk or combined chunks of size %ld but got size %ld",
+             (long)len, (long)Rf_xlength(x));
+  }
 }
 
-// Keep a converted chunk for combine_chunks(). The chunks are a pairlist whose
-// first node is not a chunk: its CAR is the last node, so that appending does not
-// have to traverse the list.
-static void append_chunk(SEXP converter_xptr, SEXP chunk) {
+// Keep a chunk for the combiner instead of copying it
+static void append_chunk(struct RConverter* converter, SEXP converter_xptr, SEXP chunk,
+                         R_xlen_t len) {
   SEXP converter_shelter = R_ExternalPtrProtected(converter_xptr);
-  SEXP chunks = VECTOR_ELT(converter_shelter, 5);
-  if (chunks == R_NilValue) {
-    chunks = PROTECT(Rf_list1(R_NilValue));
-    SETCAR(chunks, chunks);
-    SET_VECTOR_ELT(converter_shelter, 5, chunks);
+  check_combined(chunk, VECTOR_ELT(converter_shelter, 4), len);
+
+  // As for a nanoarrow_vctr, the first node of the pairlist is never used
+  if (VECTOR_ELT(converter_shelter, 6) == R_NilValue) {
+    SEXP chunks_list = PROTECT(Rf_list1(R_NilValue));
+    SET_VECTOR_ELT(converter_shelter, 6, chunks_list);
+    SET_VECTOR_ELT(converter_shelter, 7, chunks_list);
     UNPROTECT(1);
   }
 
-  SEXP node = PROTECT(Rf_list1(chunk));
-  SETCDR(CAR(chunks), node);
-  SETCAR(chunks, node);
+  SEXP next_sexp = PROTECT(Rf_cons(chunk, R_NilValue));
+  SETCDR(VECTOR_ELT(converter_shelter, 7), next_sexp);
+  SET_VECTOR_ELT(converter_shelter, 7, next_sexp);
   UNPROTECT(1);
+
+  converter->chunks_size += len;
 }
 
-// Replace the preallocated result with the combined chunks
-static void combine_chunks(struct RConverter* converter, SEXP converter_xptr) {
-  SEXP converter_shelter = R_ExternalPtrProtected(converter_xptr);
-  SEXP result = VECTOR_ELT(converter_shelter, 4);
-  SEXP chunks = CDR(VECTOR_ELT(converter_shelter, 5));
-
-  // The chunks of a union child only cover the elements of its type, in which case
-  // only the preallocated result has all of them.
-  R_xlen_t size = 0;
-  for (SEXP node = chunks; node != R_NilValue; node = CDR(node)) {
-    size += Rf_xlength(CAR(node));
-  }
-
-  if (size != Rf_xlength(result)) {
+// The chunks of a union child only cover the elements of its type. Fill the gap
+// before offset with a converted null array.
+static void append_null_chunk(struct RConverter* converter, SEXP converter_xptr,
+                              R_xlen_t offset) {
+  R_xlen_t len = offset - converter->chunks_size;
+  if (len == 0) {
     return;
   }
 
+  SEXP fun = PROTECT(Rf_install("convert_fallback_null"));
+  SEXP length_sexp = PROTECT(Rf_ScalarReal((double)len));
+  SEXP call = PROTECT(Rf_lang3(fun, length_sexp, converter->ptype_view.ptype));
+  SEXP chunk = PROTECT(Rf_eval(call, nanoarrow_ns_pkg));
+  append_chunk(converter, converter_xptr, chunk, len);
+  UNPROTECT(4);
+}
+
+static void combine_chunks(struct RConverter* converter, SEXP converter_xptr) {
+  append_null_chunk(converter, converter_xptr, converter->capacity);
+  if (converter->chunks_size == 0) {
+    return;
+  }
+
+  SEXP converter_shelter = R_ExternalPtrProtected(converter_xptr);
+  SEXP chunks_pairlist = CDR(VECTOR_ELT(converter_shelter, 6));
+
   // As in convert_array(), a single chunk is used as-is
-  SEXP combined;
-  if (CDR(chunks) == R_NilValue) {
-    combined = PROTECT(CAR(chunks));
-  } else {
-    SEXP fun = PROTECT(Rf_install("convert_array_combine"));
-    SEXP chunks_list = PROTECT(Rf_PairToVectorList(chunks));
-    SEXP call = PROTECT(Rf_lang3(fun, chunks_list, converter->ptype_view.ptype));
-    combined = Rf_eval(call, nanoarrow_ns_pkg);
-    UNPROTECT(3);
-    PROTECT(combined);
+  if (CDR(chunks_pairlist) == R_NilValue) {
+    SET_VECTOR_ELT(converter_shelter, 4, CAR(chunks_pairlist));
+    return;
   }
 
-  SEXP combined_class = PROTECT(Rf_getAttrib(combined, R_ClassSymbol));
-  SEXP result_class = PROTECT(Rf_getAttrib(result, R_ClassSymbol));
-  if (TYPEOF(combined) != TYPEOF(result) ||
-      !R_compute_identical(combined_class, result_class, 16)) {
-    Rf_error("Unexpected type or class of combined chunks for ptype of class '%s'",
-             Rf_translateChar(STRING_ELT(result_class, 0)));
-  }
-
-  if (Rf_xlength(combined) != size) {
-    Rf_error("Expected combined chunks of size %ld but got size %ld", (long)size,
-             (long)Rf_xlength(combined));
-  }
-
+  SEXP chunks_list = PROTECT(Rf_PairToVectorList(chunks_pairlist));
+  SEXP call = PROTECT(Rf_lang2(VECTOR_ELT(converter_shelter, 5), chunks_list));
+  SEXP combined = PROTECT(Rf_eval(call, R_BaseEnv));
+  check_combined(combined, VECTOR_ELT(converter_shelter, 4), converter->chunks_size);
   SET_VECTOR_ELT(converter_shelter, 4, combined);
   UNPROTECT(3);
+}
+
+// Copy a converted chunk into the result or keep it for the combiner. The columns
+// of a data frame that was converted as a whole may have a combiner, too.
+static void store_chunk(struct RConverter* converter, SEXP converter_xptr, SEXP chunk,
+                        R_xlen_t offset, R_xlen_t len) {
+  SEXP converter_shelter = R_ExternalPtrProtected(converter_xptr);
+  SEXP dst = VECTOR_ELT(converter_shelter, 4);
+
+  if (VECTOR_ELT(converter_shelter, 5) != R_NilValue) {
+    append_null_chunk(converter, converter_xptr, offset);
+    append_chunk(converter, converter_xptr, chunk, len);
+  } else if (converter->ptype_view.vector_type == VECTOR_TYPE_DATA_FRAME &&
+             nanoarrow_ptype_is_data_frame(chunk) &&
+             Rf_xlength(chunk) == converter->n_children &&
+             nanoarrow_data_frame_size(chunk) == len) {
+    SEXP child_converter_xptrs = VECTOR_ELT(converter_shelter, 3);
+    for (R_xlen_t i = 0; i < converter->n_children; i++) {
+      store_chunk(converter->children[i], VECTOR_ELT(child_converter_xptrs, i),
+                  VECTOR_ELT(chunk, i), offset, len);
+    }
+  } else {
+    copy_vec_into(chunk, dst, offset, len);
+  }
 }
 
 int nanoarrow_materialize_finalize_result(SEXP converter_xptr) {
@@ -563,15 +586,9 @@ static int nanoarrow_materialize_other(struct RConverter* converter,
       Rf_lang5(fun, array_xptr, offset_sexp, length_sexp, converter->ptype_view.ptype));
   SEXP result_src = PROTECT(Rf_eval(call, nanoarrow_ns_pkg));
 
-  // Copy the result into a slice of dst
-  copy_vec_into(result_src, converter->dst.vec_sexp, converter->dst.offset,
-                converter->dst.length);
-
-  // Copying loses attributes that are specific to the chunk
-  if (converter->ptype_view.vector_type == VECTOR_TYPE_OTHER &&
-      Rf_isObject(converter->ptype_view.ptype) && has_combine_method(converter)) {
-    append_chunk(converter_xptr, result_src);
-  }
+  // Copy the result into a slice of dst or keep it for the combiner
+  store_chunk(converter, converter_xptr, result_src, converter->dst.offset,
+              converter->dst.length);
 
   UNPROTECT(5);
   return NANOARROW_OK;

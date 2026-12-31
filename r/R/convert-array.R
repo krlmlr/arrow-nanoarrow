@@ -26,8 +26,14 @@
 #'
 #' When an array stream or a list is converted, the values of each result are
 #' copied into a vector with the attributes of `to`. If a class has attributes
-#' that run parallel to its elements, implement a `convert_array_combine()`
-#' method as well.
+#' that run parallel to its elements, implement a `convert_array_combiner()`
+#' method as well. It returns a function that is called with a list of two or
+#' more results of `convert_array()`, in order, and returns a vector with all of
+#' their elements; a single result is used as-is. For unions,
+#' `convert_array()` must also support null arrays for the class, and for
+#' dictionaries of structs, the class needs a `[` method. The method is not called
+#' for record-style classes or classes that inherit from `data.frame`, `Date`,
+#' `POSIXct`, `difftime`, `integer64`, `blob`, or `vctrs_list_of`.
 #'
 #' Note that unregistered extension types will by default issue a warning.
 #' Use `options(nanoarrow.warn_unregistered_extension = FALSE)` to disable
@@ -39,12 +45,12 @@
 #'   returned by [infer_nanoarrow_ptype()]. Alternatively, a function can be
 #'   passed to perform an alternative calculation of the default ptype as
 #'   a function of `array` and the default inference of the prototype.
-#' @param chunks A list of two or more results of `convert_array()` for the same
-#'   `to`, in order. A single result is used as-is.
 #' @param ... Passed to S3 methods
 #'
-#' @return An R vector of type `to`. For `convert_array_combine()`, its length
-#'   must be the total length of `chunks`.
+#' @return
+#'   - `convert_array()`: An R vector of type `to`.
+#'   - `convert_array_combiner()`: A function, or `NULL` (the default) if copying
+#'     the values is sufficient.
 #' @export
 #'
 #' @details
@@ -98,27 +104,13 @@ convert_array <- function(array, to = NULL, ...) {
 
 #' @rdname convert_array
 #' @export
-convert_array_combine <- function(chunks, to, ...) {
-  UseMethod("convert_array_combine", to)
+convert_array_combiner <- function(to, ...) {
+  UseMethod("convert_array_combiner")
 }
 
-# Called from C at most once per converter. There is no default method: without
-# one for the class of `to`, chunks are copied into a preallocated vector.
-# This looks where UseMethod() does but is much faster than utils::getS3method(),
-# which matters for data frames with a lot of columns.
-has_convert_array_combine_method <- function(to) {
-  ns <- topenv()
-  registered <- ns[[".__S3MethodsTable__."]]
-  for (method in paste0("convert_array_combine.", class(to))) {
-    if (
-      exists(method, envir = registered, inherits = FALSE) ||
-        exists(method, envir = ns, mode = "function")
-    ) {
-      return(TRUE)
-    }
-  }
-
-  FALSE
+#' @export
+convert_array_combiner.default <- function(to, ...) {
+  NULL
 }
 
 #' @export
@@ -175,6 +167,16 @@ convert_fallback_other <- function(array, offset, length, to) {
   # but not necessarily for correctness (e.g., factors with levels that don't
   # correspond to 'to'). This result may be used as-is or may be copied into
   # a slice of another vector.
+  convert_array(array, to, .from_c = TRUE)
+}
+
+# Used for the elements of a union child that belong to another child when the
+# chunks of the child can't be copied into a vector that is pre-filled with nulls.
+convert_fallback_null <- function(length, to) {
+  array <- nanoarrow_array_modify(
+    nanoarrow_array_init(na_na()),
+    list(length = length, null_count = length)
+  )
   convert_array(array, to, .from_c = TRUE)
 }
 

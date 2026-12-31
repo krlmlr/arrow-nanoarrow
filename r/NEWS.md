@@ -21,7 +21,7 @@
 
 - Cache strings accessed through ALTREP vectors so repeated reads reuse their
   R strings, including across garbage collections (#952).
-- Add `convert_array_combine()`, an S3 generic with which a class can keep
+- Add `convert_array_combiner()`, an S3 generic with which a class can keep
   attributes that run parallel to its elements when `convert_array_stream()`
   converts more than one array or a list.
 
