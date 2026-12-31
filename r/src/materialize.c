@@ -139,8 +139,10 @@ int nanoarrow_ptype_is_data_frame(SEXP ptype) {
 }
 
 int nanoarrow_ptype_has_vec_restore(SEXP ptype) {
-  // Shortcut for data frames with many factors
-  if (!Rf_isObject(ptype) || Rf_inherits(ptype, "factor")) {
+  // A nanoarrow_vctr keeps its own chunks. The check for factors is a shortcut for
+  // data frames with many of them.
+  if (!Rf_isObject(ptype) || Rf_inherits(ptype, "nanoarrow_vctr") ||
+      Rf_inherits(ptype, "factor")) {
     return 0;
   }
 
@@ -350,7 +352,8 @@ static void combine_chunks(struct RConverter* converter, SEXP converter_xptr) {
   SEXP chunks = PROTECT(VECTOR_ELT(converter_shelter, 5));
   SEXP ptype = converter->ptype_view.ptype;
 
-  // The result is complete, also if a parent was converted and copied as a whole
+  // The result is complete, also if a data frame was converted and copied as a whole
+  // (e.g., for an extension type)
   if (chunks == R_NilValue && (converter->capacity > 0 || Rf_xlength(ptype) == 0)) {
     UNPROTECT(1);
     return;

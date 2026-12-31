@@ -107,7 +107,7 @@ struct RConverter {
   R_xlen_t n_children;
   struct RConverter** children;
   // Whether to keep converted chunks for vctrs::vec_c() instead of copying them,
-  // or -1 within a union, where chunks are always copied
+  // or -1 within a list or union, where chunks are always copied
   int keep_chunks;
 };
 

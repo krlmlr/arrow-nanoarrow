@@ -24,10 +24,15 @@
 #' dispatching on `to`: developers may implement their own S3 methods for
 #' custom vector types.
 #'
-#' When several arrays are converted to a class with a [vctrs::vec_restore()]
-#' method and vctrs is loaded, the results are combined with [vctrs::vec_c()], and
-#' attributes such as a unit are those of the data. For other classes and in unions,
-#' the values are copied into a vector with the attributes of `to`.
+#' When an array stream is converted, the results for each array are copied into a
+#' vector with the attributes of `to`. There is an exception for classes with
+#' their own [vctrs::vec_restore()] method if vctrs is loaded: the results are used
+#' as they are, combined with [vctrs::vec_c()] if there are several. Attributes
+#' such as a coordinate reference system are then those returned by the
+#' `convert_array()` method, not those of `to`, and a method that returns a bare
+#' vector gives a bare vector. This applies to streams and the columns of their
+#' data frames, but not to elements of lists and unions, record-style classes,
+#' factors, or subclasses of types that are converted internally such as `Date`.
 #'
 #' Note that unregistered extension types will by default issue a warning.
 #' Use `options(nanoarrow.warn_unregistered_extension = FALSE)` to disable

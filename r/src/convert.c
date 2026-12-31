@@ -183,12 +183,12 @@ static int set_converter_children_schema(SEXP converter_xptr, SEXP schema_xptr) 
   }
 
   SEXP child_converter_xptrs = VECTOR_ELT(converter_shelter, 3);
-  int in_union = converter->keep_chunks == -1 ||
-                 converter->schema_view.storage_type == NANOARROW_TYPE_DENSE_UNION ||
-                 converter->schema_view.storage_type == NANOARROW_TYPE_SPARSE_UNION;
+  // The elements of a list must match its ptype, and those of a union have gaps
+  int copy_chunks = converter->keep_chunks == -1 ||
+                    converter->schema_view.storage_type != NANOARROW_TYPE_STRUCT;
 
   for (R_xlen_t i = 0; i < converter->n_children; i++) {
-    converter->children[i]->keep_chunks = in_union ? -1 : 0;
+    converter->children[i]->keep_chunks = copy_chunks ? -1 : 0;
     SEXP child_converter_xptr = VECTOR_ELT(child_converter_xptrs, i);
     SEXP child_schema_xptr = PROTECT(borrow_schema_child_xptr(schema_xptr, i));
     int result = nanoarrow_converter_set_schema(child_converter_xptr, child_schema_xptr);
