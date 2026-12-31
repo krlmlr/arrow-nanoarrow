@@ -21,9 +21,13 @@
 
 - Cache strings accessed through ALTREP vectors so repeated reads reuse their
   R strings, including across garbage collections (#952).
-- Combine the chunks of an array stream with `vctrs::vec_c()` for classes with a
-  `vctrs::vec_restore()` method, if vctrs is loaded. Attributes such as a unit or a
-  coordinate reference system are now those of the data, not those of `to`.
+- `convert_array_stream()` now uses the results of a `convert_array()` method as
+  they are, combined with `vctrs::vec_c()` if there are several, for classes with
+  their own `vctrs::vec_restore()` method if vctrs is loaded. Attributes such as a
+  coordinate reference system are now those returned by the method instead of
+  those of `to`, and a bare vector stays bare, also for a single array if `size` is
+  given. Record-style classes and elements of lists and unions are converted as
+  before.
 
 # nanoarrow 0.9.0
 
