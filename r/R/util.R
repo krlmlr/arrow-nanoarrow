@@ -86,9 +86,12 @@ current_stack_trace_chr <- function() {
 }
 
 # Consolidate places we should call vctrs::vec_slice()
-# if/when a vctrs dependency is added
+# if/when a vctrs dependency is added. Until then, call it for classes that
+# implement vctrs because they may lack a `[` method.
 vec_slice2 <- function(x, i) {
-  if (is.data.frame(x)) {
+  if (implements_vctrs(x)) {
+    vctrs::vec_slice(x, i)
+  } else if (is.data.frame(x)) {
     x[i, , drop = FALSE]
   } else {
     x[i]

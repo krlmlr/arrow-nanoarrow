@@ -28,6 +28,11 @@ dispatching on \code{to}: developers may implement their own S3 methods for
 custom vector types.
 }
 \details{
+When an array stream or a list is converted, the values of each result are
+copied into a vector with the attributes of \code{to}. If vctrs is loaded and the
+class has a \code{\link[vctrs:vec_restore]{vctrs::vec_restore()}} method, which it needs for attributes that
+depend on the data, the results are combined with \code{\link[vctrs:vec_c]{vctrs::vec_c()}} instead.
+
 Note that unregistered extension types will by default issue a warning.
 Use \code{options(nanoarrow.warn_unregistered_extension = FALSE)} to disable
 this behaviour.

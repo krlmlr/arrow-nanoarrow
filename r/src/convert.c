@@ -56,8 +56,9 @@ SEXP nanoarrow_converter_from_type(enum VectorType vector_type) {
     Rf_error("Failed to allocate RConverter");
   }
 
-  // 0: ptype, 1: schema_xptr, 2: array_xptr, 3: children, 4: result
-  SEXP converter_shelter = PROTECT(Rf_allocVector(VECSXP, 5));
+  // 0: ptype, 1: schema_xptr, 2: array_xptr, 3: children, 4: result,
+  // 5: chunks, 6: chunks_tail, 7: null_chunk
+  SEXP converter_shelter = PROTECT(Rf_allocVector(VECSXP, 8));
   SEXP converter_xptr =
       PROTECT(R_MakeExternalPtr(converter, R_NilValue, converter_shelter));
   R_RegisterCFinalizer(converter_xptr, &finalize_converter);
@@ -73,6 +74,8 @@ SEXP nanoarrow_converter_from_type(enum VectorType vector_type) {
   converter->capacity = 0;
   converter->n_children = 0;
   converter->children = NULL;
+  converter->keep_chunks = -1;
+  converter->chunks_size = 0;
 
   converter->ptype_view.vector_type = vector_type;
   converter->ptype_view.ptype = R_NilValue;
@@ -453,6 +456,11 @@ SEXP nanoarrow_converter_release_result(SEXP converter_xptr) {
   // shelter of the converter and return it
   SEXP result = PROTECT(VECTOR_ELT(converter_shelter, 4));
   SET_VECTOR_ELT(converter_shelter, 4, R_NilValue);
+  if (converter->chunks_size != 0) {
+    SET_VECTOR_ELT(converter_shelter, 5, R_NilValue);
+    SET_VECTOR_ELT(converter_shelter, 6, R_NilValue);
+    converter->chunks_size = 0;
+  }
 
   // Reset the converter state
   converter->dst.vec_sexp = R_NilValue;

@@ -24,6 +24,11 @@
 #' dispatching on `to`: developers may implement their own S3 methods for
 #' custom vector types.
 #'
+#' When an array stream or a list is converted, the values of each result are
+#' copied into a vector with the attributes of `to`. If vctrs is loaded and the
+#' class has a [vctrs::vec_restore()] method, which it needs for attributes that
+#' depend on the data, the results are combined with [vctrs::vec_c()] instead.
+#'
 #' Note that unregistered extension types will by default issue a warning.
 #' Use `options(nanoarrow.warn_unregistered_extension = FALSE)` to disable
 #' this behaviour.
@@ -143,6 +148,37 @@ convert_fallback_other <- function(array, offset, length, to) {
   # correspond to 'to'). This result may be used as-is or may be copied into
   # a slice of another vector.
   convert_array(array, to, .from_c = TRUE)
+}
+
+# The functions below are called from C to combine chunks of a class that implements
+# vctrs. A class needs its own vec_restore() method if its attributes depend on the
+# data. The methods in vctrs, e.g., for vctrs_vctr, only restore the attributes of
+# the prototype, which copying the values does as well.
+implements_vctrs <- function(x) {
+  if (!is.object(x) || !isNamespaceLoaded("vctrs")) {
+    return(FALSE)
+  } else if (is.data.frame(x)) {
+    return(any(vapply(x, implements_vctrs, logical(1))))
+  }
+
+  ns <- asNamespace("vctrs")
+  for (cls in class(x)) {
+    method <- utils::getS3method("vec_restore", cls, optional = TRUE, envir = ns)
+    if (!is.null(method) && !identical(topenv(environment(method)), ns)) {
+      return(TRUE)
+    }
+  }
+
+  FALSE
+}
+
+combine_chunks <- function(chunks, to) {
+  vctrs::vec_c(!!!chunks, .ptype = to)
+}
+
+# Used for the elements of a union child that belong to another child
+new_null_chunk <- function(length, to) {
+  vctrs::vec_init(to, length)
 }
 
 #' @export
